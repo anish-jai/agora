@@ -1,0 +1,46 @@
+// Sanity tests for the fault settings of the test network.
+
+package agoranet
+
+import (
+	"testing"
+	"time"
+)
+
+// expectNone fails if e receives anything within a short wait.
+func expectNone(t *testing.T, e *Endpoint, what string) {
+	select {
+	case p := <-e.Recv():
+		t.Fatalf("%s: got packet %q from %s, want none", what, p.Data, p.From)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// TestDropAll checks that a 100% drop rate delivers nothing.
+func TestDropAll(t *testing.T) {
+	n := NewNetwork()
+	a, b := n.Endpoint("a"), n.Endpoint("b")
+	n.SetDropPercent(100)
+	for range 20 {
+		a.Send("b", []byte("hi"))
+	}
+	expectNone(t, b, "drop 100")
+}
+
+// TestPartition checks that packets cross only inside a group and flow again after Heal.
+func TestPartition(t *testing.T) {
+	n := NewNetwork()
+	a, b, c := n.Endpoint("a"), n.Endpoint("b"), n.Endpoint("c")
+	n.Partition([]string{"a", "b"}, []string{"c"})
+	a.Send("c", []byte("x"))
+	expectNone(t, c, "cross-group send")
+	a.Send("b", []byte("y"))
+	if p := <-b.Recv(); string(p.Data) != "y" || p.From != "a" {
+		t.Fatalf("same-group send: got %q from %s, want \"y\" from a", p.Data, p.From)
+	}
+	n.Heal()
+	a.Send("c", []byte("z"))
+	if p := <-c.Recv(); string(p.Data) != "z" {
+		t.Fatalf("after heal: got %q, want \"z\"", p.Data)
+	}
+}
