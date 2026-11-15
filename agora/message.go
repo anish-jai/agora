@@ -1,0 +1,57 @@
+// Wire format shared by every node in a room.
+
+package agora
+
+import "encoding/json"
+
+// MsgType says which handler a message goes to.
+type MsgType int
+
+const (
+	MsgHello MsgType = iota
+	MsgJoin
+	MsgWelcome
+	MsgHeartbeat
+	MsgHeartbeatAck
+	MsgRoster
+	MsgRead
+	MsgReadReply
+	MsgEdit
+	MsgEditReply
+	MsgCheckpoint
+	MsgCheckpointAck
+)
+
+// Message is the one flat packet type, each MsgType only fills the fields it needs.
+type Message struct {
+	Type    MsgType
+	From    string
+	Epoch   int               // always 0 until orchestrator takeover lands
+	Seq     int               // request id is (From, Seq)
+	Version int               // roster version
+	Roster  map[string]string // path -> owner
+	Members []string
+	Path    string
+	Data    []byte
+	Files   map[string][]byte // roster handoff and checkpoints carry whole files
+	Old     string            // exact patch: replace Old with New
+	New     string
+	OK      bool
+	Reason  string
+	LeaseMs int // granted on MsgHeartbeatAck
+}
+
+// marshal converts a message to its wire representation.
+func marshal(msg *Message) []byte {
+	buf, _ := json.Marshal(msg)
+	return buf
+}
+
+// unmarshal parses a packet into a message.
+func unmarshal(buf []byte) (*Message, error) {
+	msg := new(Message)
+	if err := json.Unmarshal(buf, msg); err != nil {
+		return nil, err
+	}
+	return msg, nil
+}
