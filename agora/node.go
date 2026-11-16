@@ -23,6 +23,7 @@ var (
 	errNotEditing   = errors.New("no edit in progress")
 	errTimeout      = errors.New("request timed out")
 	errLeaseExpired = errors.New("lease expired, cannot edit")
+	errNotCached    = errors.New("no local copy, file was never read")
 )
 
 // transport is the slice of a network endpoint the node uses, *agoranet.Endpoint satisfies it.
@@ -37,6 +38,19 @@ type transport interface {
 type rosterSnap struct {
 	version int
 	roster  map[string]string
+}
+
+// cachedReq is a ReadCached call waiting on the main loop.
+type cachedReq struct {
+	path  string
+	reply chan cachedCopy
+}
+
+// cachedCopy is the last fetched contents of a file and the roster version it was fetched under.
+type cachedCopy struct {
+	data    []byte
+	version int
+	err     error
 }
 
 // Node is one laptop in the room, either a peer or the orchestrator.
@@ -55,6 +69,7 @@ type Node struct {
 	splitReq   chan chan error
 	readReq    chan readReq
 	editReq    chan editReq
+	cachedReq  chan cachedReq
 	peek       chan func() // tests only
 	quit       chan struct{}
 	done       chan struct{}
@@ -74,6 +89,7 @@ type Node struct {
 	leaseUntil time.Time            // peers only, the orchestrator grants leases and is never fenced
 	pending    map[int]*pendingRead // our remote reads, by Seq
 	cp         checkpoints
+	cache      map[string]cachedCopy // last successful remote Read of each path
 }
 
 // NewNode starts a node serving the files under dir; the orchestrator starts as the only member.
@@ -93,6 +109,7 @@ func NewNode(id string, t transport, dir string, isOrch bool, params *Params, po
 		splitReq:   make(chan chan error),
 		readReq:    make(chan readReq),
 		editReq:    make(chan editReq),
+		cachedReq:  make(chan cachedReq),
 		peek:       make(chan func()),
 		quit:       make(chan struct{}),
 		done:       make(chan struct{}),
@@ -103,6 +120,7 @@ func NewNode(id string, t transport, dir string, isOrch bool, params *Params, po
 		edits:      make(map[string]WriteRecord),
 		hbSent:     make(map[int]time.Time),
 		pending:    make(map[int]*pendingRead),
+		cache:      make(map[string]cachedCopy),
 	}
 	if isOrch {
 		n.orch, n.joined, n.members = id, true, []string{id}
@@ -171,6 +189,19 @@ func (n *Node) Read(path string) ([]byte, error) {
 	case <-n.done:
 		return nil, errClosed
 	}
+}
+
+// ReadCached returns our local copy of path without asking the owner, like an AFS cache it may be stale.
+// The int is the roster version the copy was fetched under; our own files are always current.
+func (n *Node) ReadCached(path string) ([]byte, int, error) {
+	reply := make(chan cachedCopy, 1)
+	select {
+	case n.cachedReq <- cachedReq{path, reply}:
+	case <-n.done:
+		return nil, 0, errClosed
+	}
+	c := <-reply
+	return c.data, c.version, c.err
 }
 
 // BeginEdit holds reads of a file we own while the app rewrites it on disk.
@@ -269,6 +300,8 @@ func (n *Node) mainLoop() {
 				n.shipCheckpoint()
 			}
 			req.reply <- err
+		case req := <-n.cachedReq:
+			n.readCached(req)
 		case f := <-n.peek:
 			f()
 		}
@@ -354,6 +387,20 @@ func (n *Node) handle(msg *Message) {
 			n.onCheckpoint(msg)
 		}
 	}
+}
+
+// readCached answers a ReadCached from our guard if we own the file, otherwise from the cache.
+func (n *Node) readCached(req cachedReq) {
+	if g := n.guards[req.path]; g != nil {
+		version := n.version
+		g.reads <- func(data []byte, err error) { req.reply <- cachedCopy{data, version, err} }
+		return
+	}
+	c, ok := n.cache[req.path]
+	if !ok {
+		c.err = errNotCached
+	}
+	req.reply <- c
 }
 
 // send fires a message at one node.

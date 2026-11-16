@@ -202,5 +202,6 @@ func (n *Node) onReadReply(msg *Message) {
 		p.reply <- readResult{nil, errors.New(msg.Reason)}
 		return
 	}
+	n.cache[p.path] = cachedCopy{data: msg.Data, version: n.version}
 	p.reply <- readResult{msg.Data, nil}
 }

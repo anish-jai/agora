@@ -130,3 +130,32 @@ func TestRemoteReadLossy(t *testing.T) {
 		t.Fatalf("p1 begin edit on %s, which p2 owns: got %v, want errNotOwner", path, err)
 	}
 }
+
+// TestReadCachedIsStale checks ReadCached returns the last fetched copy until the next live Read refreshes it.
+func TestReadCachedIsStale(t *testing.T) {
+	r := newTestRoom(t, agoranet.NewNetwork(), 1)
+	version, roster := r.splitAndWait()
+	path := ownedBy(t, roster, "p1")
+	o := r.nodes["o"]
+	if _, _, err := o.ReadCached(path); err == nil {
+		t.Fatalf("ReadCached of %s before any Read: got no error, want one", path)
+	}
+	if _, err := o.Read(path); err != nil {
+		t.Fatalf("Read %s: %v", path, err)
+	}
+	editFile(t, r, "p1", path, "edited\n")
+
+	got, v, err := o.ReadCached(path)
+	if err != nil || string(got) != seedFiles[path] || v != version {
+		t.Fatalf("ReadCached after owner edit: got %q v%d %v, want stale %q v%d", got, v, err, seedFiles[path], version)
+	}
+	if got, err := o.Read(path); err != nil || string(got) != "edited\n" {
+		t.Fatalf("live Read after edit: got %q %v, want \"edited\\n\"", got, err)
+	}
+	if got, _, _ := o.ReadCached(path); string(got) != "edited\n" {
+		t.Fatalf("ReadCached after live Read: got %q, want the refreshed copy", got)
+	}
+	if got, _, err := r.nodes["p1"].ReadCached(path); err != nil || string(got) != "edited\n" {
+		t.Fatalf("owner's ReadCached of its own file: got %q %v, want current contents", got, err)
+	}
+}

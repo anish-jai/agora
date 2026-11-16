@@ -24,7 +24,7 @@ var seedFiles = map[string]string{
 
 // testRoom is a running room plus what tests need to poke at it.
 type testRoom struct {
-	t      *testing.T
+	t      testing.TB
 	net    *agoranet.Network
 	params *Params
 	wlog   *WriteLog // shared by every node so all writes land on one clock
@@ -46,7 +46,7 @@ func testParams() *Params {
 
 // newTestRoom starts an orchestrator and peers on net and waits until every peer has joined.
 // Set faults on net before calling to test joining under loss.
-func newTestRoom(t *testing.T, net *agoranet.Network, peers int) *testRoom {
+func newTestRoom(t testing.TB, net *agoranet.Network, peers int) *testRoom {
 	t.Helper()
 	r := &testRoom{
 		t:      t,
@@ -103,7 +103,7 @@ func newTestRoom(t *testing.T, net *agoranet.Network, peers int) *testRoom {
 }
 
 // waitFor polls cond until it holds, failing the test after timeout.
-func waitFor(t *testing.T, timeout time.Duration, cond func() bool, what string) {
+func waitFor(t testing.TB, timeout time.Duration, cond func() bool, what string) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for !cond() {
