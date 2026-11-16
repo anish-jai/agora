@@ -76,7 +76,7 @@ func (n *Node) onHeartbeat(msg *Message) {
 		return
 	}
 	n.lastHeard[msg.From] = time.Now()
-	n.send(msg.From, &Message{Type: MsgHeartbeatAck, LeaseMs: n.params.LeaseMillis})
+	n.send(msg.From, &Message{Type: MsgHeartbeatAck, Seq: msg.Seq, LeaseMs: n.params.LeaseMillis})
 	if msg.Version < n.version {
 		n.send(msg.From, n.rosterFor(msg.From))
 	}

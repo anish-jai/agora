@@ -120,9 +120,9 @@ func TestRemoteReadLossy(t *testing.T) {
 		}
 	}
 	path := ownedBy(t, roster, "p2")
-	r.nodes["p2"].BeginEdit(path)
-	os.WriteFile(filepath.Join(r.dirs["p2"], filepath.FromSlash(path)), []byte("edited\n"), 0644)
-	r.nodes["p2"].EndEdit(path)
+	if err := r.editOnce("p2", path, "edited\n"); err != nil {
+		t.Fatalf("p2 edit %s: %v", path, err)
+	}
 	if data, err := r.nodes["p1"].Read(path); err != nil || string(data) != "edited\n" {
 		t.Fatalf("p1 read %s after edit: got %q, %v, want \"edited\\n\"", path, data, err)
 	}

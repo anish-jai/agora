@@ -37,10 +37,10 @@ type testRoom struct {
 func testParams() *Params {
 	return &Params{
 		HeartbeatMillis: 50,
-		DeadMillis:      150,
+		DeadMillis:      300,
 		ReassignMillis:  150,
-		LeaseMillis:     200,
-		RequestMillis:   300,
+		LeaseMillis:     250,
+		RequestMillis:   400,
 	}
 }
 
@@ -88,6 +88,17 @@ func newTestRoom(t *testing.T, net *agoranet.Network, peers int) *testRoom {
 		}
 		return true
 	}, "every peer joined")
+	// a fresh peer can't edit until its first heartbeat is acked
+	waitFor(t, time.Second, func() bool {
+		for _, n := range r.nodes {
+			var ok bool
+			n.inLoop(func() { ok = n.leased() })
+			if !ok {
+				return false
+			}
+		}
+		return true
+	}, "every peer holding a lease")
 	return r
 }
 
@@ -126,6 +137,18 @@ func (r *testRoom) waitRoster(version int, roster map[string]string) {
 		}
 		return true
 	}, fmt.Sprintf("every node on roster version %d", version))
+}
+
+// editOnce runs one BeginEdit, write, EndEdit cycle on id's copy of path.
+func (r *testRoom) editOnce(id, path, data string) error {
+	n := r.nodes[id]
+	if err := n.BeginEdit(path); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(r.dirs[id], filepath.FromSlash(path)), []byte(data), 0644); err != nil {
+		r.t.Errorf("%s write %s: %v", id, path, err)
+	}
+	return n.EndEdit(path)
 }
 
 // readFile returns path from id's dir, or "" if it is missing.

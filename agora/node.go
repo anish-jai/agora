@@ -15,13 +15,14 @@ import (
 
 // Package-level errors for calls the node cannot serve.
 var (
-	errClosed     = errors.New("node closed")
-	errNotOrch    = errors.New("not the orchestrator")
-	errNotOwner   = errors.New("not the owner of this file")
-	errNoOwner    = errors.New("file has no owner in the roster")
-	errEditing    = errors.New("edit already in progress")
-	errNotEditing = errors.New("no edit in progress")
-	errTimeout    = errors.New("request timed out")
+	errClosed       = errors.New("node closed")
+	errNotOrch      = errors.New("not the orchestrator")
+	errNotOwner     = errors.New("not the owner of this file")
+	errNoOwner      = errors.New("file has no owner in the roster")
+	errEditing      = errors.New("edit already in progress")
+	errNotEditing   = errors.New("no edit in progress")
+	errTimeout      = errors.New("request timed out")
+	errLeaseExpired = errors.New("lease expired, cannot edit")
 )
 
 // transport is the slice of a network endpoint the node uses, *agoranet.Endpoint satisfies it.
@@ -60,17 +61,19 @@ type Node struct {
 	readDone   chan struct{}
 
 	// owned by mainLoop
-	orch      string // who we heartbeat to, learned from HELLO
-	joined    bool
-	members   []string
-	roster    map[string]string // path -> owner
-	version   int
-	lastHeard map[string]time.Time // orchestrator only
-	guards    map[string]*guard    // one per file we own
-	editStart map[string]time.Time // open edits, by path
-	nextSeq   int
-	pending   map[int]*pendingRead // our remote reads, by Seq
-	cp        checkpoints
+	orch       string // who we heartbeat to, learned from HELLO
+	joined     bool
+	members    []string
+	roster     map[string]string // path -> owner
+	version    int
+	lastHeard  map[string]time.Time   // orchestrator only
+	guards     map[string]*guard      // one per file we own
+	edits      map[string]WriteRecord // open edits by path, End filled in at EndEdit
+	nextSeq    int
+	hbSent     map[int]time.Time    // heartbeat Seq -> send time, until acked or too old to matter
+	leaseUntil time.Time            // peers only, the orchestrator grants leases and is never fenced
+	pending    map[int]*pendingRead // our remote reads, by Seq
+	cp         checkpoints
 }
 
 // NewNode starts a node serving the files under dir; the orchestrator starts as the only member.
@@ -97,7 +100,8 @@ func NewNode(id string, t transport, dir string, isOrch bool, params *Params, po
 		roster:     make(map[string]string),
 		lastHeard:  make(map[string]time.Time),
 		guards:     make(map[string]*guard),
-		editStart:  make(map[string]time.Time),
+		edits:      make(map[string]WriteRecord),
+		hbSent:     make(map[int]time.Time),
 		pending:    make(map[int]*pendingRead),
 	}
 	if isOrch {
@@ -244,7 +248,7 @@ func (n *Node) mainLoop() {
 				// reaping may hand us files
 				n.syncGuards()
 			} else if n.joined {
-				n.send(n.orch, &Message{Type: MsgHeartbeat, Version: n.version})
+				n.heartbeat()
 				n.resendCheckpoint()
 			}
 			n.retryReads()
@@ -271,6 +275,43 @@ func (n *Node) mainLoop() {
 	}
 }
 
+// heartbeat pings the orchestrator, remembering when so the lease can count from the send.
+func (n *Node) heartbeat() {
+	now := time.Now()
+	for seq, sent := range n.hbSent {
+		// an ack for this one would grant a lease already over
+		if now.Sub(sent) > time.Duration(n.params.LeaseMillis)*time.Millisecond {
+			delete(n.hbSent, seq)
+		}
+	}
+	n.nextSeq++
+	n.hbSent[n.nextSeq] = now
+	n.send(n.orch, &Message{Type: MsgHeartbeat, Seq: n.nextSeq, Version: n.version})
+}
+
+// onHeartbeatAck extends the lease to the acked heartbeat's send time plus LeaseMs.
+// Counting from the send keeps our lease ending before the orchestrator's view of it.
+func (n *Node) onHeartbeatAck(msg *Message) {
+	sent, ok := n.hbSent[msg.Seq]
+	if !ok {
+		return
+	}
+	for seq := range n.hbSent {
+		if seq <= msg.Seq {
+			delete(n.hbSent, seq)
+		}
+	}
+	// a reordered ack for an older heartbeat must not shorten the lease
+	if until := sent.Add(time.Duration(msg.LeaseMs) * time.Millisecond); until.After(n.leaseUntil) {
+		n.leaseUntil = until
+	}
+}
+
+// leased reports whether we may start an edit now.
+func (n *Node) leased() bool {
+	return n.isOrch || time.Now().Before(n.leaseUntil)
+}
+
 // handle dispatches one incoming message by type.
 func (n *Node) handle(msg *Message) {
 	switch msg.Type {
@@ -295,7 +336,9 @@ func (n *Node) handle(msg *Message) {
 	case MsgReadReply:
 		n.onReadReply(msg)
 	case MsgHeartbeatAck:
-		// carries LeaseMs, not enforced yet
+		if msg.From == n.orch {
+			n.onHeartbeatAck(msg)
+		}
 	case MsgCheckpointAck:
 		n.onCheckpointAck(msg)
 	case MsgJoin:

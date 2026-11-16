@@ -100,7 +100,7 @@ func (n *Node) syncGuards() {
 		if n.roster[path] != n.id {
 			close(g.quit)
 			delete(n.guards, path)
-			delete(n.editStart, path)
+			delete(n.edits, path)
 		}
 	}
 }
@@ -118,21 +118,26 @@ func (n *Node) doEdit(path string, begin bool) error {
 	if g == nil {
 		return errNotOwner
 	}
-	start, open := n.editStart[path]
+	rec, open := n.edits[path]
 	if begin {
 		if open {
 			return errEditing
 		}
+		if !n.leased() {
+			return errLeaseExpired
+		}
 		// the guard has taken this before BeginEdit returns, so no read is mid-file
 		g.begin <- struct{}{}
-		n.editStart[path] = time.Now()
+		// zero LeaseUntil on the orchestrator, which is never fenced
+		n.edits[path] = WriteRecord{Node: n.id, Path: path, Start: time.Now(), LeaseUntil: n.leaseUntil}
 		return nil
 	}
 	if !open {
 		return errNotEditing
 	}
-	n.wlog.Add(WriteRecord{Node: n.id, Path: path, Version: n.version, Start: start, End: time.Now()})
-	delete(n.editStart, path)
+	rec.Version, rec.End = n.version, time.Now()
+	n.wlog.Add(rec)
+	delete(n.edits, path)
 	g.end <- struct{}{}
 	return nil
 }
