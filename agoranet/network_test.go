@@ -44,3 +44,40 @@ func TestPartition(t *testing.T) {
 		t.Fatalf("after heal: got %q, want \"z\"", p.Data)
 	}
 }
+
+// TestKillDropsInFlight checks that a packet still delayed when its receiver dies is lost, and Revive restores the link.
+func TestKillDropsInFlight(t *testing.T) {
+	n := NewNetwork()
+	a, b := n.Endpoint("a"), n.Endpoint("b")
+	n.SetMaxDelay(20 * time.Millisecond)
+	for range 10 {
+		a.Send("b", []byte("late"))
+	}
+	n.Kill("b")
+	expectNone(t, b, "killed receiver")
+	n.Revive("b")
+	n.SetMaxDelay(0)
+	a.Send("b", []byte("back"))
+	if p := <-b.Recv(); string(p.Data) != "back" {
+		t.Fatalf("after revive: got %q, want \"back\"", p.Data)
+	}
+}
+
+// TestDuplicateAndDelay checks that 100% duplicates deliver every packet twice even with delay on.
+func TestDuplicateAndDelay(t *testing.T) {
+	n := NewNetwork()
+	a, b := n.Endpoint("a"), n.Endpoint("b")
+	n.SetDuplicatePercent(100)
+	n.SetMaxDelay(10 * time.Millisecond)
+	for range 5 {
+		a.Send("b", []byte("x"))
+	}
+	for i := range 10 {
+		select {
+		case <-b.Recv():
+		case <-time.After(time.Second):
+			t.Fatalf("got %d packets, want 10", i)
+		}
+	}
+	expectNone(t, b, "after all duplicates")
+}

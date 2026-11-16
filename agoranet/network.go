@@ -18,6 +18,7 @@ type Packet struct {
 }
 
 // Network connects endpoints by id and applies the fault settings to every packet.
+// Drop, duplicate and delay only affect packets sent after a change; Kill and Partition also catch packets in flight.
 type Network struct {
 	mu       sync.Mutex
 	eps      map[string]*Endpoint

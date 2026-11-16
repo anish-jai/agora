@@ -1,0 +1,136 @@
+// A test room: one shared network, an orchestrator "o" and peers "p1".."pN", each in its own temp dir.
+
+package agora
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/cmu440/agoranet"
+)
+
+// seedFiles start out in the orchestrator's dir only, the nested one checks subdirectories survive the split.
+var seedFiles = map[string]string{
+	"README.md":      "agora test room\n",
+	"main.go":        "package main\n",
+	"notes/todo.txt": "write tests\n",
+	"plan.txt":       "split, edit, checkpoint\n",
+}
+
+// testRoom is a running room plus what tests need to poke at it.
+type testRoom struct {
+	t      *testing.T
+	net    *agoranet.Network
+	params *Params
+	ids    []string // "o" first, then the peers
+	nodes  map[string]*Node
+	dirs   map[string]string
+}
+
+// testParams scales the timers down, keeping lease < dead + reassign.
+func testParams() *Params {
+	return &Params{
+		HeartbeatMillis: 50,
+		DeadMillis:      150,
+		ReassignMillis:  150,
+		LeaseMillis:     200,
+		RequestMillis:   300,
+	}
+}
+
+// newTestRoom starts an orchestrator and peers on net and waits until every peer has joined.
+// Set faults on net before calling to test joining under loss.
+func newTestRoom(t *testing.T, net *agoranet.Network, peers int) *testRoom {
+	t.Helper()
+	r := &testRoom{
+		t:      t,
+		net:    net,
+		params: testParams(),
+		ids:    []string{"o"},
+		nodes:  make(map[string]*Node),
+		dirs:   make(map[string]string),
+	}
+	for i := 1; i <= peers; i++ {
+		r.ids = append(r.ids, fmt.Sprintf("p%d", i))
+	}
+	for _, id := range r.ids {
+		r.dirs[id] = t.TempDir()
+	}
+	for path, data := range seedFiles {
+		full := filepath.Join(r.dirs["o"], filepath.FromSlash(path))
+		os.MkdirAll(filepath.Dir(full), 0755)
+		if err := os.WriteFile(full, []byte(data), 0644); err != nil {
+			t.Fatalf("seeding %s: %v", path, err)
+		}
+	}
+	for _, id := range r.ids {
+		r.nodes[id] = NewNode(id, net.Endpoint(id), r.dirs[id], id == "o", r.params, DefaultPolicy())
+	}
+	t.Cleanup(func() {
+		for _, n := range r.nodes {
+			n.Close()
+		}
+	})
+	// peers only learn the full member list from the next roster, so check the orchestrator's view
+	waitFor(t, 2*time.Second, func() bool {
+		members := r.nodes["o"].Members()
+		for _, id := range r.ids {
+			if !slices.Contains(members, id) || !slices.Contains(r.nodes[id].Members(), id) {
+				return false
+			}
+		}
+		return true
+	}, "every peer joined")
+	return r
+}
+
+// waitFor polls cond until it holds, failing the test after timeout.
+func waitFor(t *testing.T, timeout time.Duration, cond func() bool, what string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out after %v waiting for %s", timeout, what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// splitAndWait splits on the orchestrator and waits until every node holds the same roster.
+func (r *testRoom) splitAndWait() (int, map[string]string) {
+	r.t.Helper()
+	if err := r.nodes["o"].Split(); err != nil {
+		r.t.Fatalf("split: %v", err)
+	}
+	version, roster := r.nodes["o"].Roster()
+	r.waitRoster(version, roster)
+	return version, roster
+}
+
+// waitRoster waits until every node reports exactly this roster version and map.
+func (r *testRoom) waitRoster(version int, roster map[string]string) {
+	r.t.Helper()
+	waitFor(r.t, 2*time.Second, func() bool {
+		for _, n := range r.nodes {
+			v, got := n.Roster()
+			if v != version || !maps.Equal(got, roster) {
+				return false
+			}
+		}
+		return true
+	}, fmt.Sprintf("every node on roster version %d", version))
+}
+
+// readFile returns path from id's dir, or "" if it is missing.
+func (r *testRoom) readFile(id, path string) string {
+	data, err := os.ReadFile(filepath.Join(r.dirs[id], filepath.FromSlash(path)))
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
