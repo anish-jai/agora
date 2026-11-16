@@ -27,7 +27,8 @@ type testRoom struct {
 	t      *testing.T
 	net    *agoranet.Network
 	params *Params
-	ids    []string // "o" first, then the peers
+	wlog   *WriteLog // shared by every node so all writes land on one clock
+	ids    []string  // "o" first, then the peers
 	nodes  map[string]*Node
 	dirs   map[string]string
 }
@@ -51,6 +52,7 @@ func newTestRoom(t *testing.T, net *agoranet.Network, peers int) *testRoom {
 		t:      t,
 		net:    net,
 		params: testParams(),
+		wlog:   new(WriteLog),
 		ids:    []string{"o"},
 		nodes:  make(map[string]*Node),
 		dirs:   make(map[string]string),
@@ -69,7 +71,7 @@ func newTestRoom(t *testing.T, net *agoranet.Network, peers int) *testRoom {
 		}
 	}
 	for _, id := range r.ids {
-		r.nodes[id] = NewNode(id, net.Endpoint(id), r.dirs[id], id == "o", r.params, DefaultPolicy())
+		r.nodes[id] = NewNode(id, net.Endpoint(id), r.dirs[id], id == "o", r.params, DefaultPolicy(), r.wlog)
 	}
 	t.Cleanup(func() {
 		for _, n := range r.nodes {

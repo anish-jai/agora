@@ -67,7 +67,7 @@ func TestColdRestartRejoins(t *testing.T) {
 	r.net.Revive("p2")
 	dir := t.TempDir()
 	r.dirs["p2"] = dir
-	r.nodes["p2"] = NewNode("p2", r.net.Endpoint("p2"), dir, false, r.params, DefaultPolicy())
+	r.nodes["p2"] = NewNode("p2", r.net.Endpoint("p2"), dir, false, r.params, DefaultPolicy(), r.wlog)
 	waitFor(t, 2*time.Second, func() bool {
 		return slices.Contains(r.nodes["o"].Members(), "p2")
 	}, "p2 rejoined")
