@@ -54,6 +54,7 @@ type Node struct {
 	splitReq   chan chan error
 	readReq    chan readReq
 	editReq    chan editReq
+	peek       chan func() // tests only
 	quit       chan struct{}
 	done       chan struct{}
 	readDone   chan struct{}
@@ -69,6 +70,7 @@ type Node struct {
 	editStart map[string]time.Time // open edits, by path
 	nextSeq   int
 	pending   map[int]*pendingRead // our remote reads, by Seq
+	cp        checkpoints
 }
 
 // NewNode starts a node serving the files under dir; the orchestrator starts as the only member.
@@ -88,6 +90,7 @@ func NewNode(id string, t transport, dir string, isOrch bool, params *Params, po
 		splitReq:   make(chan chan error),
 		readReq:    make(chan readReq),
 		editReq:    make(chan editReq),
+		peek:       make(chan func()),
 		quit:       make(chan struct{}),
 		done:       make(chan struct{}),
 		readDone:   make(chan struct{}),
@@ -187,6 +190,16 @@ func (n *Node) edit(path string, begin bool) error {
 	return <-reply
 }
 
+// inLoop runs f on the main loop and waits, so tests can look at loop-owned state without racing.
+func (n *Node) inLoop(f func()) {
+	done := make(chan struct{})
+	select {
+	case n.peek <- func() { f(); close(done) }:
+		<-done
+	case <-n.done:
+	}
+}
+
 // Close stops both loops and the transport, and waits for them to exit.
 func (n *Node) Close() {
 	close(n.quit)
@@ -232,6 +245,7 @@ func (n *Node) mainLoop() {
 				n.syncGuards()
 			} else if n.joined {
 				n.send(n.orch, &Message{Type: MsgHeartbeat, Version: n.version})
+				n.resendCheckpoint()
 			}
 			n.retryReads()
 		case reply := <-n.rosterReq:
@@ -245,7 +259,14 @@ func (n *Node) mainLoop() {
 		case req := <-n.readReq:
 			n.startRead(req)
 		case req := <-n.editReq:
-			req.reply <- n.doEdit(req.path, req.begin)
+			err := n.doEdit(req.path, req.begin)
+			// the guard is done writing, so the files on disk are whole
+			if err == nil && !req.begin {
+				n.shipCheckpoint()
+			}
+			req.reply <- err
+		case f := <-n.peek:
+			f()
 		}
 	}
 }
@@ -275,6 +296,8 @@ func (n *Node) handle(msg *Message) {
 		n.onReadReply(msg)
 	case MsgHeartbeatAck:
 		// carries LeaseMs, not enforced yet
+	case MsgCheckpointAck:
+		n.onCheckpointAck(msg)
 	case MsgJoin:
 		if n.isOrch {
 			n.onJoin(msg)
@@ -282,6 +305,10 @@ func (n *Node) handle(msg *Message) {
 	case MsgHeartbeat:
 		if n.isOrch {
 			n.onHeartbeat(msg)
+		}
+	case MsgCheckpoint:
+		if n.isOrch {
+			n.onCheckpoint(msg)
 		}
 	}
 }

@@ -39,10 +39,18 @@ func (n *Node) reapDead() {
 		owner := n.policy.Reassign(path, live)
 		load[owner]++
 		n.roster[path] = owner
+		// peers get the shadow in rosterFor, we have to restore our own copy here
+		if data, ok := n.cp.shadow[path]; ok && owner == n.id {
+			full := filepath.Join(n.dir, filepath.FromSlash(path))
+			os.MkdirAll(filepath.Dir(full), 0755)
+			os.WriteFile(full, data, 0644)
+		}
 	}
 	for m := range n.lastHeard {
 		if !slices.Contains(n.members, m) {
+			// a cold restart numbers its checkpoints from 1 again
 			delete(n.lastHeard, m)
+			delete(n.cp.acked, m)
 		}
 	}
 	n.version++
@@ -108,7 +116,10 @@ func (n *Node) rosterFor(member string) *Message {
 		if owner != member {
 			continue
 		}
-		if data, err := os.ReadFile(filepath.Join(n.dir, filepath.FromSlash(path))); err == nil {
+		// the last acked checkpoint beats our own copy, which may predate the owner's edits
+		if data, ok := n.cp.shadow[path]; ok {
+			files[path] = data
+		} else if data, err := os.ReadFile(filepath.Join(n.dir, filepath.FromSlash(path))); err == nil {
 			files[path] = data
 		}
 	}
