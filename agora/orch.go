@@ -4,15 +4,53 @@ package agora
 
 import (
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
 )
 
-// orchTick announces the room so new laptops can find it.
+// orchTick announces the room so new laptops can find it, and reaps dead members.
 func (n *Node) orchTick() {
 	n.t.Broadcast(n.wire(&Message{Type: MsgHello}))
+	n.reapDead()
+}
+
+// reapDead removes members silent too long and hands their files to the live ones.
+// A member is dead after DeadMillis of silence; we wait ReassignMillis more so its lease has surely run out.
+func (n *Node) reapDead() {
+	limit := time.Duration(n.params.DeadMillis+n.params.ReassignMillis) * time.Millisecond
+	gone := func(m string) bool { return m != n.id && time.Since(n.lastHeard[m]) > limit }
+	if !slices.ContainsFunc(n.members, gone) {
+		return
+	}
+	n.members = slices.DeleteFunc(n.members, gone)
+	load := make(map[string]int)
+	for _, owner := range n.roster {
+		load[owner]++
+	}
+	for _, path := range slices.Sorted(maps.Keys(n.roster)) {
+		if slices.Contains(n.members, n.roster[path]) {
+			continue
+		}
+		live := slices.Clone(n.members)
+		slices.SortStableFunc(live, func(a, b string) int { return load[a] - load[b] })
+		owner := n.policy.Reassign(path, live)
+		load[owner]++
+		n.roster[path] = owner
+	}
+	for m := range n.lastHeard {
+		if !slices.Contains(n.members, m) {
+			delete(n.lastHeard, m)
+		}
+	}
+	n.version++
+	for _, m := range n.members {
+		if m != n.id {
+			n.send(m, n.rosterFor(m))
+		}
+	}
 }
 
 // onJoin admits a peer and welcomes it, a repeated JOIN just gets the WELCOME again.

@@ -43,6 +43,7 @@ type Message struct {
 
 // marshal converts a message to its wire representation.
 func marshal(msg *Message) []byte {
+	// a Message has no chans, funcs or non-string map keys, so encoding cannot fail
 	buf, _ := json.Marshal(msg)
 	return buf
 }
