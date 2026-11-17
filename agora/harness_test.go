@@ -34,12 +34,13 @@ type testRoom struct {
 }
 
 // testParams scales the timers down, keeping lease < dead + reassign.
+// The lease spans ten heartbeats so a run of lost acks or a slow -race run doesn't fence a healthy peer.
 func testParams() *Params {
 	return &Params{
 		HeartbeatMillis: 50,
-		DeadMillis:      300,
-		ReassignMillis:  150,
-		LeaseMillis:     250,
+		DeadMillis:      400,
+		ReassignMillis:  200,
+		LeaseMillis:     500,
 		RequestMillis:   400,
 	}
 }

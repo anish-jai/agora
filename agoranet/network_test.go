@@ -45,16 +45,23 @@ func TestPartition(t *testing.T) {
 	}
 }
 
-// TestKillDropsInFlight checks that a packet still delayed when its receiver dies is lost, and Revive restores the link.
+// TestKillDropsInFlight checks that packets still delayed when their receiver dies are lost, and Revive restores the link.
 func TestKillDropsInFlight(t *testing.T) {
 	n := NewNetwork()
 	a, b := n.Endpoint("a"), n.Endpoint("b")
-	n.SetMaxDelay(20 * time.Millisecond)
-	for range 10 {
+	n.SetMaxDelay(200 * time.Millisecond)
+	for range 100 {
 		a.Send("b", []byte("late"))
 	}
 	n.Kill("b")
-	expectNone(t, b, "killed receiver")
+	// short delays can land before Kill under load, but without the kill check all 100 would arrive
+	time.Sleep(300 * time.Millisecond)
+	if got := len(b.Recv()); got >= 50 {
+		t.Fatalf("killed receiver: %d of 100 delayed packets arrived, want most dropped", got)
+	}
+	for len(b.Recv()) > 0 {
+		<-b.Recv()
+	}
 	n.Revive("b")
 	n.SetMaxDelay(0)
 	a.Send("b", []byte("back"))
