@@ -24,6 +24,8 @@ var (
 	errTimeout      = errors.New("request timed out")
 	errLeaseExpired = errors.New("lease expired, cannot edit")
 	errNotCached    = errors.New("no local copy, file was never read")
+	errDeclined     = errors.New("edit declined")
+	errRejected     = errors.New("old text missing or review said no")
 )
 
 // transport is the slice of a network endpoint the node uses, *agoranet.Endpoint satisfies it.
@@ -70,6 +72,7 @@ type Node struct {
 	readReq    chan readReq
 	editReq    chan editReq
 	cachedReq  chan cachedReq
+	patchReq   chan patchReq
 	peek       chan func() // tests only
 	quit       chan struct{}
 	done       chan struct{}
@@ -90,6 +93,8 @@ type Node struct {
 	pending    map[int]*pendingRead // our remote reads, by Seq
 	cp         checkpoints
 	cache      map[string]cachedCopy // last successful remote Read of each path
+	patches    map[int]*pendingPatch // our RequestEdits, by Seq
+	applied    map[string]error      // dedup: request id -> result, for files we own
 }
 
 // NewNode starts a node serving the files under dir; the orchestrator starts as the only member.
@@ -110,6 +115,7 @@ func NewNode(id string, t transport, dir string, isOrch bool, params *Params, po
 		readReq:    make(chan readReq),
 		editReq:    make(chan editReq),
 		cachedReq:  make(chan cachedReq),
+		patchReq:   make(chan patchReq),
 		peek:       make(chan func()),
 		quit:       make(chan struct{}),
 		done:       make(chan struct{}),
@@ -121,6 +127,8 @@ func NewNode(id string, t transport, dir string, isOrch bool, params *Params, po
 		hbSent:     make(map[int]time.Time),
 		pending:    make(map[int]*pendingRead),
 		cache:      make(map[string]cachedCopy),
+		patches:    make(map[int]*pendingPatch),
+		applied:    make(map[string]error),
 	}
 	if isOrch {
 		n.orch, n.joined, n.members = id, true, []string{id}
@@ -283,6 +291,7 @@ func (n *Node) mainLoop() {
 				n.resendCheckpoint()
 			}
 			n.retryReads()
+			n.retryPatches()
 		case reply := <-n.rosterReq:
 			reply <- rosterSnap{n.version, maps.Clone(n.roster)}
 		case reply := <-n.membersReq:
@@ -302,6 +311,8 @@ func (n *Node) mainLoop() {
 			req.reply <- err
 		case req := <-n.cachedReq:
 			n.readCached(req)
+		case req := <-n.patchReq:
+			n.startPatch(req)
 		case f := <-n.peek:
 			f()
 		}
@@ -368,6 +379,10 @@ func (n *Node) handle(msg *Message) {
 		n.onRead(msg)
 	case MsgReadReply:
 		n.onReadReply(msg)
+	case MsgEdit:
+		n.onEdit(msg)
+	case MsgEditReply:
+		n.onEditReply(msg)
 	case MsgHeartbeatAck:
 		if msg.From == n.orch {
 			n.onHeartbeatAck(msg)
