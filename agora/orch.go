@@ -11,18 +11,50 @@ import (
 	"time"
 )
 
-// orchTick announces the room so new laptops can find it, and reaps dead members.
+// orchTick announces the room so new laptops can find it, reaps dead members and feeds the standby.
+// An orchestrator that lost its majority steps aside first, a successor may already exist.
 func (n *Node) orchTick() {
+	if !n.quorate() {
+		n.demote()
+		return
+	}
 	n.t.Broadcast(n.wire(&Message{Type: MsgHello}))
 	n.reapDead()
 	n.mirrorPending()
+}
+
+// quorate reports whether the orchestrator still hears a majority of the cohort, counting itself.
+// Rooms under three have no majority to lose and no successor to fear.
+func (n *Node) quorate() bool {
+	if len(n.cohort) < 3 {
+		return true
+	}
+	heard := 0
+	for _, m := range n.cohort {
+		if m == n.id || time.Since(n.lastHeard[m]) <= time.Duration(n.params.DeadMillis)*time.Millisecond {
+			heard++
+		}
+	}
+	return heard >= n.majority()
+}
+
+// demote turns us back into a peer with no lease and no orchestrator, free to follow or elect the next one.
+func (n *Node) demote() {
+	n.isOrch, n.orch, n.prevOrch, n.cp.standby = false, "", "", ""
+	n.orchHeard, n.leaseUntil = time.Time{}, time.Time{}
+	clear(n.lastHeard)
+	clear(n.cp.mirrored)
 }
 
 // reapDead removes members silent too long and hands their files to the live ones.
 // A member is dead after DeadMillis of silence; we wait ReassignMillis more so its lease has surely run out.
 func (n *Node) reapDead() {
 	limit := time.Duration(n.params.DeadMillis+n.params.ReassignMillis) * time.Millisecond
-	gone := func(m string) bool { return m != n.id && time.Since(n.lastHeard[m]) > limit }
+	n.remove(func(m string) bool { return m != n.id && time.Since(n.lastHeard[m]) > limit })
+}
+
+// remove drops the members gone picks and hands their files to the live ones.
+func (n *Node) remove(gone func(string) bool) {
 	if !slices.ContainsFunc(n.members, gone) {
 		return
 	}
@@ -38,13 +70,15 @@ func (n *Node) reapDead() {
 		live := slices.Clone(n.members)
 		slices.SortStableFunc(live, func(a, b string) int { return load[a] - load[b] })
 		owner := n.policy.Reassign(path, live)
+		if n.roster[path] == n.prevOrch {
+			// the orchestrator's files stay with the orchestrator
+			owner = n.id
+		}
 		load[owner]++
 		n.roster[path] = owner
 		// peers get the shadow in rosterFor, we have to restore our own copy here
-		if data, ok := n.cp.shadow[path]; ok && owner == n.id {
-			full := filepath.Join(n.dir, filepath.FromSlash(path))
-			os.MkdirAll(filepath.Dir(full), 0755)
-			os.WriteFile(full, data, 0644)
+		if owner == n.id {
+			n.restore(path)
 		}
 	}
 	for m := range n.lastHeard {
@@ -67,8 +101,26 @@ func (n *Node) reapDead() {
 	n.shipCheckpoint()
 }
 
+// restore writes our shadow copy of path into our own dir, for a file we are taking over.
+func (n *Node) restore(path string) {
+	if data, ok := n.cp.shadow[path]; ok {
+		full := filepath.Join(n.dir, filepath.FromSlash(path))
+		os.MkdirAll(filepath.Dir(full), 0755)
+		os.WriteFile(full, data, 0644)
+	}
+}
+
 // onJoin admits a peer and welcomes it, a repeated JOIN just gets the WELCOME again.
+// A member that joins with a newer boot restarted and remembers nothing, so its files move right away.
 func (n *Node) onJoin(msg *Message) {
+	if msg.Seq < n.boots[msg.From] {
+		// a late JOIN from before it restarted
+		return
+	}
+	if msg.Seq > n.boots[msg.From] {
+		n.remove(func(m string) bool { return m == msg.From })
+	}
+	n.boots[msg.From] = msg.Seq
 	if !slices.Contains(n.members, msg.From) {
 		n.members = append(n.members, msg.From)
 	}
@@ -77,11 +129,24 @@ func (n *Node) onJoin(msg *Message) {
 }
 
 // onHeartbeat notes the peer is alive, renews its lease and catches it up if its roster is stale.
+// Without a majority we note it and stay quiet, our leases may no longer be ours to give.
 func (n *Node) onHeartbeat(msg *Message) {
-	if !slices.Contains(n.members, msg.From) {
+	member := slices.Contains(n.members, msg.From)
+	if member {
+		n.lastHeard[msg.From] = time.Now()
+	}
+	if !n.quorate() {
 		return
 	}
-	n.lastHeard[msg.From] = time.Now()
+	if !member {
+		// it was dropped while away, a roster without it tells it to start over
+		n.send(msg.From, n.rosterFor(msg.From))
+		return
+	}
+	if msg.From == n.prevOrch {
+		// the orchestrator we replaced is back and following us
+		n.prevOrch = ""
+	}
 	n.send(msg.From, &Message{Type: MsgHeartbeatAck, Seq: msg.Seq, LeaseMs: n.params.LeaseMillis})
 	if msg.Version < n.version {
 		n.send(msg.From, n.rosterFor(msg.From))

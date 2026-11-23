@@ -13,6 +13,10 @@ import (
 type claim struct {
 	epoch  int
 	grants map[string]bool
+	// the newest roster a grantor reported, nil while ours is the newest
+	rosterEpoch, version int
+	roster               map[string]string
+	members              []string
 }
 
 // majority is how many cohort members a claim needs, counting the claimer.
@@ -57,7 +61,7 @@ func (n *Node) watchOrch() {
 	}
 	epoch := max(n.epoch, n.granted) + 1
 	n.granted, n.grantedTo = epoch, n.id
-	n.claim = &claim{epoch, map[string]bool{n.id: true}}
+	n.claim = &claim{epoch: epoch, grants: map[string]bool{n.id: true}, rosterEpoch: n.rosterEpoch, version: n.version}
 	n.holdClaims()
 	n.sendClaim()
 }
@@ -71,7 +75,7 @@ func (n *Node) holdClaims() {
 func (n *Node) sendClaim() {
 	for _, m := range n.cohort {
 		if !n.claim.grants[m] {
-			n.send(m, &Message{Type: MsgTakeover, Seq: n.claim.epoch, Version: n.version})
+			n.send(m, &Message{Type: MsgTakeover, Seq: n.claim.epoch, RosterEpoch: n.rosterEpoch, Version: n.version})
 		}
 	}
 }
@@ -86,9 +90,20 @@ func (n *Node) onTakeover(msg *Message) {
 		n.granted, n.grantedTo, n.claim = msg.Seq, msg.From, nil
 		n.holdClaims()
 	}
-	if msg.Seq == n.granted && msg.From == n.grantedTo {
-		n.send(msg.From, &Message{Type: MsgGrant, Seq: msg.Seq})
+	if msg.Seq != n.granted || msg.From != n.grantedTo {
+		return
 	}
+	grant := &Message{Type: MsgGrant, Seq: msg.Seq, RosterEpoch: n.rosterEpoch, Version: n.version}
+	if newer(n.rosterEpoch, n.version, msg.RosterEpoch, msg.Version) {
+		// the claimer missed a roster we hold
+		grant.Roster, grant.Members = n.roster, n.members
+	}
+	n.send(msg.From, grant)
+}
+
+// newer reports whether roster a, given as epoch and version, was published after roster b.
+func newer(aEpoch, aVersion, bEpoch, bVersion int) bool {
+	return aEpoch > bEpoch || aEpoch == bEpoch && aVersion > bVersion
 }
 
 // onGrant counts a grant and takes over once a majority of the cohort is behind the claim.
@@ -98,21 +113,39 @@ func (n *Node) onGrant(msg *Message) {
 		return
 	}
 	c.grants[msg.From] = true
+	if msg.Roster != nil && newer(msg.RosterEpoch, msg.Version, c.rosterEpoch, c.version) {
+		c.rosterEpoch, c.version, c.roster, c.members = msg.RosterEpoch, msg.Version, msg.Roster, msg.Members
+	}
 	if len(c.grants) >= n.majority() {
 		n.becomeOrch(c.epoch)
 	}
 }
 
-// becomeOrch makes us the orchestrator of epoch and announces it.
+// becomeOrch makes us the orchestrator of epoch: it adopts the newest roster the grantors reported,
+// keeps the checkpoints it mirrored as standby, and announces itself.
 func (n *Node) becomeOrch(epoch int) {
+	if c := n.claim; c != nil && c.roster != nil {
+		n.version, n.roster, n.members = c.version, c.roster, c.members
+		if !slices.Contains(n.members, n.id) {
+			n.members = append(n.members, n.id)
+		}
+		for path, owner := range n.roster {
+			if owner == n.id && n.guards[path] == nil {
+				n.restore(path)
+			}
+		}
+		n.syncGuards()
+	}
 	n.prevOrch = n.orch
-	n.isOrch, n.orch, n.epoch, n.claim = true, n.id, epoch, nil
+	n.isOrch, n.orch, n.epoch, n.rosterEpoch, n.claim = true, n.id, epoch, epoch, nil
 	n.cp.unacked = nil
 	clear(n.hbSent)
-	// every member gets the full dead and reassign wait to show up before its files can move
-	now := time.Now()
+	// A member cut off with the old orchestrator may hold its lease for DeadMillis + LeaseMillis more,
+	// so everyone gets that long, on top of the usual wait, to show up before their files can move.
+	p := n.params
+	quiet := time.Now().Add(time.Duration(max(0, p.LeaseMillis+p.HeartbeatMillis-p.ReassignMillis)) * time.Millisecond)
 	for _, m := range n.members {
-		n.lastHeard[m] = now
+		n.lastHeard[m] = quiet
 	}
 	n.version++
 	n.t.Broadcast(n.wire(&Message{Type: MsgHello}))

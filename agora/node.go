@@ -79,30 +79,33 @@ type Node struct {
 	readDone   chan struct{}
 
 	// owned by mainLoop
-	orch       string    // who we heartbeat to, learned from HELLO
-	epoch      int       // orchestrator generation, bumped by every takeover
-	orchHeard  time.Time // peers only, when the orchestrator last reached us
-	joined     bool
-	members    []string
-	cohort     []string          // members at the first split, majorities are counted over it
-	granted    int               // highest epoch we granted a takeover claim for
-	grantedTo  string            // who got that grant, so a lost one can be sent again
-	claim      *claim            // our own running takeover claim
-	nextClaim  time.Time         // no new claim of ours before this, gives the last one time to win
-	prevOrch   string            // orchestrator only: the one we replaced, until it is reaped
-	roster     map[string]string // path -> owner
-	version    int
-	lastHeard  map[string]time.Time   // orchestrator only
-	guards     map[string]*guard      // one per file we own
-	edits      map[string]WriteRecord // open edits by path, End filled in at EndEdit
-	nextSeq    int
-	hbSent     map[int]time.Time    // heartbeat Seq -> send time, until acked or too old to matter
-	leaseUntil time.Time            // peers only, the orchestrator grants leases and is never fenced
-	pending    map[int]*pendingRead // our remote reads, by Seq
-	cp         checkpoints
-	cache      map[string]cachedCopy // last successful remote Read of each path
-	patches    map[int]*pendingPatch // our RequestEdits, by Seq
-	applied    map[string]error      // dedup: request id -> result, for files we own
+	orch        string    // who we heartbeat to, learned from HELLO
+	epoch       int       // orchestrator generation, bumped by every takeover
+	orchHeard   time.Time // peers only, when the orchestrator last reached us
+	joined      bool
+	members     []string
+	cohort      []string          // members at the first split, majorities are counted over it
+	granted     int               // highest epoch we granted a takeover claim for
+	grantedTo   string            // who got that grant, so a lost one can be sent again
+	claim       *claim            // our own running takeover claim
+	nextClaim   time.Time         // no new claim of ours before this, gives the last one time to win
+	prevOrch    string            // orchestrator only: the one we replaced, until it is reaped
+	rosterEpoch int               // epoch our roster was published in
+	boot        int               // when we started or last started over, a JOIN carries it so a restart shows
+	boots       map[string]int    // orchestrator only: member -> boot of its latest JOIN
+	roster      map[string]string // path -> owner
+	version     int
+	lastHeard   map[string]time.Time   // orchestrator only
+	guards      map[string]*guard      // one per file we own
+	edits       map[string]WriteRecord // open edits by path, End filled in at EndEdit
+	nextSeq     int
+	hbSent      map[int]time.Time    // heartbeat Seq -> send time, until acked or too old to matter
+	leaseUntil  time.Time            // peers only, the orchestrator grants leases and is never fenced
+	pending     map[int]*pendingRead // our remote reads, by Seq
+	cp          checkpoints
+	cache       map[string]cachedCopy // last successful remote Read of each path
+	patches     map[int]*pendingPatch // our RequestEdits, by Seq
+	applied     map[string]error      // dedup: request id -> result, for files we own
 }
 
 // NewNode starts a node serving the files under dir; the orchestrator starts as the only member.
@@ -137,6 +140,8 @@ func NewNode(id string, t transport, dir string, isOrch bool, params *Params, po
 		cache:      make(map[string]cachedCopy),
 		patches:    make(map[int]*pendingPatch),
 		applied:    make(map[string]error),
+		boot:       int(time.Now().UnixNano()),
+		boots:      make(map[string]int),
 		cp: checkpoints{
 			// starting at the boot time keeps a restarted node's checkpoints newer than its old ones
 			nextSeq:  int(time.Now().UnixNano()),
@@ -334,6 +339,9 @@ func (n *Node) mainLoop() {
 
 // heartbeat pings the orchestrator, remembering when so the lease can count from the send.
 func (n *Node) heartbeat() {
+	if n.orch == "" {
+		return
+	}
 	now := time.Now()
 	for seq, sent := range n.hbSent {
 		// an ack for this one would grant a lease already over
@@ -341,9 +349,14 @@ func (n *Node) heartbeat() {
 			delete(n.hbSent, seq)
 		}
 	}
+	version := n.version
+	if n.rosterEpoch < n.epoch {
+		// our roster predates this orchestrator, a version below all of its makes it send the current one
+		version = -1
+	}
 	n.nextSeq++
 	n.hbSent[n.nextSeq] = now
-	n.send(n.orch, &Message{Type: MsgHeartbeat, Seq: n.nextSeq, Version: n.version})
+	n.send(n.orch, &Message{Type: MsgHeartbeat, Seq: n.nextSeq, Version: version})
 }
 
 // onHeartbeatAck extends the lease to the acked heartbeat's send time plus LeaseMs.
@@ -364,9 +377,12 @@ func (n *Node) onHeartbeatAck(msg *Message) {
 	}
 }
 
-// leased reports whether we may start an edit now.
+// leased reports whether we may start an edit now: a peer needs a live lease, the orchestrator its majority.
 func (n *Node) leased() bool {
-	return n.isOrch || time.Now().Before(n.leaseUntil)
+	if n.isOrch {
+		return n.quorate()
+	}
+	return time.Now().Before(n.leaseUntil)
 }
 
 // fromOrch reports whether only an orchestrator sends this type of message.
@@ -383,7 +399,10 @@ func (n *Node) heardOrch(msg *Message) bool {
 	if msg.Epoch < n.epoch {
 		return false
 	}
-	if msg.Epoch > n.epoch && !n.isOrch {
+	if msg.Epoch > n.epoch {
+		if n.isOrch {
+			n.demote()
+		}
 		n.adopt(msg.From, msg.Epoch)
 	}
 	if msg.From == n.orch {
@@ -401,6 +420,16 @@ func (n *Node) adopt(orch string, epoch int) {
 	}
 }
 
+// reset forgets the room and starts over as a fresh peer, which joins again on the next HELLO.
+func (n *Node) reset() {
+	n.boot = int(time.Now().UnixNano())
+	n.joined, n.version, n.rosterEpoch = false, 0, 0
+	n.roster, n.members, n.cohort = make(map[string]string), nil, nil
+	n.leaseUntil, n.claim, n.cp.unacked = time.Time{}, nil, nil
+	clear(n.hbSent)
+	n.syncGuards()
+}
+
 // handle dispatches one incoming message by type.
 func (n *Node) handle(msg *Message) {
 	if fromOrch(msg.Type) && !n.heardOrch(msg) {
@@ -411,7 +440,7 @@ func (n *Node) handle(msg *Message) {
 		// keep answering HELLOs until a WELCOME arrives, that is the JOIN retry
 		if !n.isOrch && !n.joined {
 			n.orch = msg.From
-			n.send(msg.From, &Message{Type: MsgJoin})
+			n.send(msg.From, &Message{Type: MsgJoin, Seq: n.boot})
 		}
 	case MsgWelcome:
 		if !n.joined && msg.From == n.orch {
@@ -488,8 +517,14 @@ func (n *Node) wire(msg *Message) []byte {
 }
 
 // installRoster adopts a newer roster and writes out the files it newly hands to us.
+// A newer orchestrator's roster always wins, whatever version the old one reached.
 func (n *Node) installRoster(msg *Message) {
-	if msg.Version <= n.version {
+	if msg.Epoch < n.rosterEpoch || msg.Epoch == n.rosterEpoch && msg.Version <= n.version {
+		return
+	}
+	if !slices.Contains(msg.Members, n.id) {
+		// the room dropped us while we were away
+		n.reset()
 		return
 	}
 	gained := false
@@ -505,7 +540,7 @@ func (n *Node) installRoster(msg *Message) {
 		os.MkdirAll(filepath.Dir(full), 0755)
 		os.WriteFile(full, data, 0644)
 	}
-	n.version, n.roster, n.members = msg.Version, msg.Roster, msg.Members
+	n.version, n.rosterEpoch, n.roster, n.members = msg.Version, msg.Epoch, msg.Roster, msg.Members
 	if msg.Cohort != nil {
 		n.cohort = msg.Cohort
 	}

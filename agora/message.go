@@ -28,23 +28,24 @@ const (
 
 // Message is the one flat packet type, each MsgType only fills the fields it needs.
 type Message struct {
-	Type    MsgType
-	From    string
-	Epoch   int               // orchestrator generation, an older orchestrator's messages are dropped
-	Seq     int               // request id is (From, Seq), a takeover claim and its grants carry the claimed epoch
-	Version int               // roster version
-	Roster  map[string]string // path -> owner
-	Members []string
-	Cohort  []string // members at the first split
-	Path    string
-	Owner   string // whose checkpoint a mirror carries
-	Data    []byte
-	Files   map[string][]byte // roster handoff and checkpoints carry whole files
-	Old     string            // exact patch: replace Old with New
-	New     string
-	OK      bool
-	Reason  string
-	LeaseMs int // granted on MsgHeartbeatAck
+	Type        MsgType
+	From        string
+	Epoch       int               // orchestrator generation, an older orchestrator's messages are dropped
+	Seq         int               // request id is (From, Seq), a takeover claim and its grants carry the claimed epoch
+	Version     int               // roster version
+	RosterEpoch int               // epoch a reported roster was published in, rosters order by epoch then version
+	Roster      map[string]string // path -> owner
+	Members     []string
+	Cohort      []string // members at the first split
+	Path        string
+	Owner       string // whose checkpoint a mirror carries
+	Data        []byte
+	Files       map[string][]byte // roster handoff and checkpoints carry whole files
+	Old         string            // exact patch: replace Old with New
+	New         string
+	OK          bool
+	Reason      string
+	LeaseMs     int // granted on MsgHeartbeatAck
 }
 
 // marshal converts a message to its wire representation.
