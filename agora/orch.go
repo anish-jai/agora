@@ -67,7 +67,7 @@ func (n *Node) onJoin(msg *Message) {
 		n.members = append(n.members, msg.From)
 	}
 	n.lastHeard[msg.From] = time.Now()
-	n.send(msg.From, &Message{Type: MsgWelcome, Members: n.members, Roster: n.roster, Version: n.version})
+	n.send(msg.From, &Message{Type: MsgWelcome, Members: n.members, Cohort: n.cohort, Roster: n.roster, Version: n.version})
 }
 
 // onHeartbeat notes the peer is alive, renews its lease and catches it up if its roster is stale.
@@ -84,6 +84,9 @@ func (n *Node) onHeartbeat(msg *Message) {
 
 // split assigns every file under dir to the members and publishes the new roster.
 func (n *Node) split() error {
+	if !n.isOrch {
+		return errNotOrch
+	}
 	var files []string
 	err := filepath.WalkDir(n.dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() {
@@ -100,6 +103,9 @@ func (n *Node) split() error {
 		return err
 	}
 	n.roster = n.policy.Split(files, n.members)
+	if n.cohort == nil {
+		n.cohort = slices.Sorted(slices.Values(n.members))
+	}
 	n.version++
 	for _, m := range n.members {
 		if m != n.id {
@@ -123,5 +129,5 @@ func (n *Node) rosterFor(member string) *Message {
 			files[path] = data
 		}
 	}
-	return &Message{Type: MsgRoster, Version: n.version, Roster: n.roster, Members: n.members, Files: files}
+	return &Message{Type: MsgRoster, Version: n.version, Roster: n.roster, Members: n.members, Cohort: n.cohort, Files: files}
 }

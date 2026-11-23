@@ -79,9 +79,12 @@ type Node struct {
 	readDone   chan struct{}
 
 	// owned by mainLoop
-	orch       string // who we heartbeat to, learned from HELLO
+	orch       string    // who we heartbeat to, learned from HELLO
+	epoch      int       // orchestrator generation, bumped by every takeover
+	orchHeard  time.Time // peers only, when the orchestrator last reached us
 	joined     bool
 	members    []string
+	cohort     []string          // members at the first split, majorities are counted over it
 	roster     map[string]string // path -> owner
 	version    int
 	lastHeard  map[string]time.Time   // orchestrator only
@@ -169,9 +172,6 @@ func (n *Node) Members() []string {
 
 // Split hands every file under the orchestrator's dir out to the current members.
 func (n *Node) Split() error {
-	if !n.isOrch {
-		return errNotOrch
-	}
 	reply := make(chan error, 1)
 	select {
 	case n.splitReq <- reply:
@@ -356,8 +356,43 @@ func (n *Node) leased() bool {
 	return n.isOrch || time.Now().Before(n.leaseUntil)
 }
 
+// fromOrch reports whether only an orchestrator sends this type of message.
+func fromOrch(t MsgType) bool {
+	switch t {
+	case MsgHello, MsgWelcome, MsgRoster, MsgHeartbeatAck, MsgCheckpointAck:
+		return true
+	}
+	return false
+}
+
+// heardOrch vets an orchestrator's message: a stale epoch is dropped and a newer one adopted.
+func (n *Node) heardOrch(msg *Message) bool {
+	if msg.Epoch < n.epoch {
+		return false
+	}
+	if msg.Epoch > n.epoch && !n.isOrch {
+		n.adopt(msg.From, msg.Epoch)
+	}
+	if msg.From == n.orch {
+		n.orchHeard = time.Now()
+	}
+	return true
+}
+
+// adopt switches to a newer orchestrator, which needs our files afresh and whose acks start over.
+func (n *Node) adopt(orch string, epoch int) {
+	n.orch, n.epoch = orch, epoch
+	clear(n.hbSent)
+	if n.joined {
+		n.shipCheckpoint()
+	}
+}
+
 // handle dispatches one incoming message by type.
 func (n *Node) handle(msg *Message) {
+	if fromOrch(msg.Type) && !n.heardOrch(msg) {
+		return
+	}
 	switch msg.Type {
 	case MsgHello:
 		// keep answering HELLOs until a WELCOME arrives, that is the JOIN retry
@@ -425,7 +460,7 @@ func (n *Node) send(to string, msg *Message) {
 
 // wire stamps a message with our id and epoch and marshals it, every outgoing packet goes through here.
 func (n *Node) wire(msg *Message) []byte {
-	msg.From, msg.Epoch = n.id, 0
+	msg.From, msg.Epoch = n.id, n.epoch
 	return marshal(msg)
 }
 
@@ -444,5 +479,8 @@ func (n *Node) installRoster(msg *Message) {
 		os.WriteFile(full, data, 0644)
 	}
 	n.version, n.roster, n.members = msg.Version, msg.Roster, msg.Members
+	if msg.Cohort != nil {
+		n.cohort = msg.Cohort
+	}
 	n.syncGuards()
 }

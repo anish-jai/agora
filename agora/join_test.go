@@ -50,3 +50,25 @@ func TestJoinLossy(t *testing.T) {
 	r := newTestRoom(t, net, 4)
 	checkJoinAndSplit(t, r)
 }
+
+// TestCohortFixedAtFirstSplit checks every node holds the split-time members as the cohort, even after one dies.
+func TestCohortFixedAtFirstSplit(t *testing.T) {
+	r := newTestRoom(t, agoranet.NewNetwork(), 2)
+	r.splitAndWait()
+	want := []string{"o", "p1", "p2"}
+	check := func() {
+		t.Helper()
+		for id, n := range r.nodes {
+			var got []string
+			n.inLoop(func() { got = n.cohort })
+			if !slices.Equal(got, want) {
+				t.Fatalf("%s cohort: got %v, want %v", id, got, want)
+			}
+		}
+	}
+	check()
+	killAndReap(t, r, "p2")
+	version, roster := r.nodes["o"].Roster()
+	r.waitRoster(version, roster)
+	check()
+}

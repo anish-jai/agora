@@ -26,11 +26,12 @@ const (
 type Message struct {
 	Type    MsgType
 	From    string
-	Epoch   int               // always 0 until orchestrator takeover lands
+	Epoch   int               // orchestrator generation, an older orchestrator's messages are dropped
 	Seq     int               // request id is (From, Seq)
 	Version int               // roster version
 	Roster  map[string]string // path -> owner
 	Members []string
+	Cohort  []string // members at the first split
 	Path    string
 	Data    []byte
 	Files   map[string][]byte // roster handoff and checkpoints carry whole files
