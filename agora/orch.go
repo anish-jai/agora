@@ -15,6 +15,7 @@ import (
 func (n *Node) orchTick() {
 	n.t.Broadcast(n.wire(&Message{Type: MsgHello}))
 	n.reapDead()
+	n.mirrorPending()
 }
 
 // reapDead removes members silent too long and hands their files to the live ones.
@@ -48,9 +49,9 @@ func (n *Node) reapDead() {
 	}
 	for m := range n.lastHeard {
 		if !slices.Contains(n.members, m) {
-			// a cold restart numbers its checkpoints from 1 again
 			delete(n.lastHeard, m)
 			delete(n.cp.acked, m)
+			delete(n.cp.mirrored, m)
 		}
 	}
 	n.version++
@@ -59,6 +60,8 @@ func (n *Node) reapDead() {
 			n.send(m, n.rosterFor(m))
 		}
 	}
+	// we may have inherited files, the standby needs them under our name
+	n.shipCheckpoint()
 }
 
 // onJoin admits a peer and welcomes it, a repeated JOIN just gets the WELCOME again.
@@ -112,6 +115,7 @@ func (n *Node) split() error {
 			n.send(m, n.rosterFor(m))
 		}
 	}
+	n.shipCheckpoint()
 	return nil
 }
 

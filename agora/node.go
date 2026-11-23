@@ -132,6 +132,13 @@ func NewNode(id string, t transport, dir string, isOrch bool, params *Params, po
 		cache:      make(map[string]cachedCopy),
 		patches:    make(map[int]*pendingPatch),
 		applied:    make(map[string]error),
+		cp: checkpoints{
+			// starting at the boot time keeps a restarted node's checkpoints newer than its old ones
+			nextSeq:  int(time.Now().UnixNano()),
+			shadow:   make(map[string][]byte),
+			acked:    make(map[string]int),
+			mirrored: make(map[string]int),
+		},
 	}
 	if isOrch {
 		n.orch, n.joined, n.members = id, true, []string{id}
@@ -359,7 +366,7 @@ func (n *Node) leased() bool {
 // fromOrch reports whether only an orchestrator sends this type of message.
 func fromOrch(t MsgType) bool {
 	switch t {
-	case MsgHello, MsgWelcome, MsgRoster, MsgHeartbeatAck, MsgCheckpointAck:
+	case MsgHello, MsgWelcome, MsgRoster, MsgHeartbeatAck, MsgCheckpointAck, MsgMirror:
 		return true
 	}
 	return false
@@ -436,6 +443,12 @@ func (n *Node) handle(msg *Message) {
 		if n.isOrch {
 			n.onCheckpoint(msg)
 		}
+	case MsgMirror:
+		n.onMirror(msg)
+	case MsgMirrorAck:
+		if n.isOrch {
+			n.onMirrorAck(msg)
+		}
 	}
 }
 
@@ -469,6 +482,10 @@ func (n *Node) installRoster(msg *Message) {
 	if msg.Version <= n.version {
 		return
 	}
+	gained := false
+	for path, owner := range msg.Roster {
+		gained = gained || owner == n.id && n.roster[path] != n.id
+	}
 	for path, data := range msg.Files {
 		// files we already owned may have local edits, never overwrite them
 		if msg.Roster[path] != n.id || n.roster[path] == n.id || !filepath.IsLocal(path) {
@@ -483,4 +500,8 @@ func (n *Node) installRoster(msg *Message) {
 		n.cohort = msg.Cohort
 	}
 	n.syncGuards()
+	if gained {
+		// confirms what we were handed, so the orchestrator and standby hold it under our name
+		n.shipCheckpoint()
+	}
 }

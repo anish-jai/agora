@@ -87,3 +87,73 @@ func TestCheckpointLossy(t *testing.T) {
 	waitCheckpointAcked(t, r, "p2")
 	checkRecovered(t, r, "p2", path, "edited under loss\n")
 }
+
+// shadowOf reads id's shadow copy of path on its own loop.
+func shadowOf(r *testRoom, id, path string) string {
+	var data string
+	n := r.nodes[id]
+	n.inLoop(func() { data = string(n.cp.shadow[path]) })
+	return data
+}
+
+// TestCheckpointMirroredBeforeAck cuts the standby off and checks an owner's checkpoint waits for it.
+func TestCheckpointMirroredBeforeAck(t *testing.T) {
+	r := newTestRoom(t, agoranet.NewNetwork(), 2)
+	_, roster := r.splitAndWait()
+	path := ownedBy(t, roster, "p2")
+	// the checkpoint p2 shipped on getting its files has to settle first
+	waitCheckpointAcked(t, r, "p2")
+
+	r.net.Partition([]string{"o", "p2"}, []string{"p1"})
+	editFile(t, r, "p2", path, "mirrored\n")
+	// a few heartbeats, well short of giving up on p1 and picking another standby
+	time.Sleep(time.Duration(3*r.params.HeartbeatMillis) * time.Millisecond)
+	var pending bool
+	p2 := r.nodes["p2"]
+	p2.inLoop(func() { pending = p2.cp.unacked != nil })
+	if !pending {
+		t.Fatalf("p2's checkpoint was acked while the standby p1 was cut off")
+	}
+
+	r.net.Heal()
+	waitCheckpointAcked(t, r, "p2")
+	if got := shadowOf(r, "p1", path); got != "mirrored\n" {
+		t.Fatalf("standby's copy of %s after the ack: got %q, want %q", path, got, "mirrored\n")
+	}
+}
+
+// TestOrchestratorFilesMirrored checks the orchestrator's own edits reach the standby.
+func TestOrchestratorFilesMirrored(t *testing.T) {
+	r := newTestRoom(t, agoranet.NewNetwork(), 2)
+	_, roster := r.splitAndWait()
+	path := ownedBy(t, roster, "o")
+	editFile(t, r, "o", path, "from the orchestrator\n")
+	waitFor(t, 2*time.Second, func() bool {
+		return shadowOf(r, "p1", path) == "from the orchestrator\n"
+	}, "standby holding the orchestrator's edit")
+}
+
+// TestStandbyReplacedGetsFullCopy kills the standby and checks the next one ends up with every shadow copy.
+func TestStandbyReplacedGetsFullCopy(t *testing.T) {
+	r := newTestRoom(t, agoranet.NewNetwork(), 3)
+	_, roster := r.splitAndWait()
+	for path, owner := range roster {
+		editFile(t, r, owner, path, "v2 "+path+"\n")
+	}
+	for _, id := range []string{"p1", "p2", "p3"} {
+		waitCheckpointAcked(t, r, id)
+	}
+	killAndReap(t, r, "p1")
+	version, roster := r.nodes["o"].Roster()
+	r.waitRoster(version, roster)
+
+	// p2 is the standby now, its own files are on its disk and the rest must be mirrored
+	waitFor(t, 2*time.Second, func() bool {
+		for path, owner := range roster {
+			if owner != "p2" && shadowOf(r, "p2", path) != "v2 "+path+"\n" {
+				return false
+			}
+		}
+		return true
+	}, "new standby p2 holding every other owner's files")
+}
