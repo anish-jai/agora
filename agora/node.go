@@ -85,6 +85,11 @@ type Node struct {
 	joined     bool
 	members    []string
 	cohort     []string          // members at the first split, majorities are counted over it
+	granted    int               // highest epoch we granted a takeover claim for
+	grantedTo  string            // who got that grant, so a lost one can be sent again
+	claim      *claim            // our own running takeover claim
+	nextClaim  time.Time         // no new claim of ours before this, gives the last one time to win
+	prevOrch   string            // orchestrator only: the one we replaced, until it is reaped
 	roster     map[string]string // path -> owner
 	version    int
 	lastHeard  map[string]time.Time   // orchestrator only
@@ -296,6 +301,7 @@ func (n *Node) mainLoop() {
 			} else if n.joined {
 				n.heartbeat()
 				n.resendCheckpoint()
+				n.watchOrch()
 			}
 			n.retryReads()
 			n.retryPatches()
@@ -388,7 +394,7 @@ func (n *Node) heardOrch(msg *Message) bool {
 
 // adopt switches to a newer orchestrator, which needs our files afresh and whose acks start over.
 func (n *Node) adopt(orch string, epoch int) {
-	n.orch, n.epoch = orch, epoch
+	n.orch, n.epoch, n.claim = orch, epoch, nil
 	clear(n.hbSent)
 	if n.joined {
 		n.shipCheckpoint()
@@ -449,6 +455,10 @@ func (n *Node) handle(msg *Message) {
 		if n.isOrch {
 			n.onMirrorAck(msg)
 		}
+	case MsgTakeover:
+		n.onTakeover(msg)
+	case MsgGrant:
+		n.onGrant(msg)
 	}
 }
 

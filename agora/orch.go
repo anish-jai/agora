@@ -54,6 +54,9 @@ func (n *Node) reapDead() {
 			delete(n.cp.mirrored, m)
 		}
 	}
+	if !slices.Contains(n.members, n.prevOrch) {
+		n.prevOrch = ""
+	}
 	n.version++
 	for _, m := range n.members {
 		if m != n.id {

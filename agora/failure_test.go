@@ -15,16 +15,14 @@ import (
 // killAndReap crashes id, takes it out of the room and waits until the orchestrator drops it.
 func killAndReap(t *testing.T, r *testRoom, id string) {
 	t.Helper()
-	dead := r.nodes[id]
-	delete(r.nodes, id)
-	r.net.Kill(id)
-	dead.Close()
+	r.kill(id)
+	orch := r.nodes[r.orchestrator()]
 	p := r.params
 	// reaping runs on the orchestrator's tick, so allow a couple of heartbeats of slack
 	limit := time.Duration(p.DeadMillis+p.ReassignMillis+2*p.HeartbeatMillis) * time.Millisecond
 	start := time.Now()
 	waitFor(t, 2*time.Second, func() bool {
-		return !slices.Contains(r.nodes["o"].Members(), id)
+		return !slices.Contains(orch.Members(), id)
 	}, id+" dropped from members")
 	if took := time.Since(start); took > limit {
 		t.Fatalf("%s reaped after %v, want within %v", id, took, limit)

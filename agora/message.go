@@ -22,6 +22,8 @@ const (
 	MsgCheckpointAck
 	MsgMirror
 	MsgMirrorAck
+	MsgTakeover
+	MsgGrant
 )
 
 // Message is the one flat packet type, each MsgType only fills the fields it needs.
@@ -29,7 +31,7 @@ type Message struct {
 	Type    MsgType
 	From    string
 	Epoch   int               // orchestrator generation, an older orchestrator's messages are dropped
-	Seq     int               // request id is (From, Seq)
+	Seq     int               // request id is (From, Seq), a takeover claim and its grants carry the claimed epoch
 	Version int               // roster version
 	Roster  map[string]string // path -> owner
 	Members []string

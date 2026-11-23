@@ -1,4 +1,4 @@
-// A test room: one shared network, an orchestrator "o" and peers "p1".."pN", each in its own temp dir.
+// A test room: one shared network, a first orchestrator "o" and peers "p1".."pN", each in its own temp dir.
 
 package agora
 
@@ -138,6 +138,59 @@ func (r *testRoom) waitRoster(version int, roster map[string]string) {
 		}
 		return true
 	}, fmt.Sprintf("every node on roster version %d", version))
+}
+
+// kill crashes id: its packets stop and its node is closed and taken out of the room.
+func (r *testRoom) kill(id string) {
+	dead := r.nodes[id]
+	delete(r.nodes, id)
+	r.net.Kill(id)
+	dead.Close()
+}
+
+// orchestrator returns the running node that leads the highest epoch, failing if an epoch has two orchestrators.
+func (r *testRoom) orchestrator() string {
+	r.t.Helper()
+	byEpoch := make(map[int]string)
+	best := -1
+	for id, n := range r.nodes {
+		var isOrch bool
+		var epoch int
+		n.inLoop(func() { isOrch, epoch = n.isOrch, n.epoch })
+		if !isOrch {
+			continue
+		}
+		if other, taken := byEpoch[epoch]; taken {
+			r.t.Fatalf("epoch %d has two orchestrators, %s and %s", epoch, other, id)
+		}
+		byEpoch[epoch] = id
+		best = max(best, epoch)
+	}
+	return byEpoch[best]
+}
+
+// waitOrch waits until every running node follows one orchestrator at epoch atLeast or later, and returns it.
+func (r *testRoom) waitOrch(atLeast int) (string, int) {
+	r.t.Helper()
+	var orch string
+	var epoch int
+	waitFor(r.t, 5*time.Second, func() bool {
+		orch = r.orchestrator()
+		if orch == "" {
+			return false
+		}
+		epoch = epochOf(r.nodes[orch])
+		for _, n := range r.nodes {
+			var follows string
+			var e int
+			n.inLoop(func() { follows, e = n.orch, n.epoch })
+			if follows != orch || e != epoch {
+				return false
+			}
+		}
+		return epoch >= atLeast
+	}, fmt.Sprintf("one orchestrator at epoch %d or later", atLeast))
+	return orch, epoch
 }
 
 // editOnce runs one BeginEdit, write, EndEdit cycle on id's copy of path.
