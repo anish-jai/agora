@@ -147,12 +147,7 @@ func (n *Node) becomeOrch(epoch int) {
 	for _, m := range n.members {
 		n.lastHeard[m] = quiet
 	}
-	n.version++
 	n.t.Broadcast(n.wire(&Message{Type: MsgHello}))
-	for _, m := range n.members {
-		if m != n.id {
-			n.send(m, n.rosterFor(m))
-		}
-	}
+	n.publish()
 	n.shipCheckpoint()
 }

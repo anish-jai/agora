@@ -12,6 +12,8 @@ type Policy struct {
 	Split    func(files, members []string) map[string]string
 	Review   func(path string, cur []byte, old, new string) bool
 	Reassign func(path string, live []string) string
+	// Shared lists files the split keeps on the orchestrator, like go.mod, for everyone to patch through it.
+	Shared []string
 }
 
 // DefaultPolicy round-robins files, accepts any patch that still applies, and reassigns to the least loaded peer.

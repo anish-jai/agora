@@ -91,12 +91,7 @@ func (n *Node) remove(gone func(string) bool) {
 	if !slices.Contains(n.members, n.prevOrch) {
 		n.prevOrch = ""
 	}
-	n.version++
-	for _, m := range n.members {
-		if m != n.id {
-			n.send(m, n.rosterFor(m))
-		}
-	}
+	n.publish()
 	// we may have inherited files, the standby needs them under our name
 	n.shipCheckpoint()
 }
@@ -173,18 +168,29 @@ func (n *Node) split() error {
 	if err != nil {
 		return err
 	}
-	n.roster = n.policy.Split(files, n.members)
+	shared := func(f string) bool { return slices.Contains(n.policy.Shared, f) }
+	n.roster = n.policy.Split(slices.DeleteFunc(slices.Clone(files), shared), n.members)
+	for _, f := range files {
+		if shared(f) {
+			n.roster[f] = n.id
+		}
+	}
 	if n.cohort == nil {
 		n.cohort = slices.Sorted(slices.Values(n.members))
 	}
+	n.publish()
+	n.shipCheckpoint()
+	return nil
+}
+
+// publish bumps the roster version and sends every peer the roster with the files it owns.
+func (n *Node) publish() {
 	n.version++
 	for _, m := range n.members {
 		if m != n.id {
 			n.send(m, n.rosterFor(m))
 		}
 	}
-	n.shipCheckpoint()
-	return nil
 }
 
 // rosterFor builds the current roster message carrying the files member owns.

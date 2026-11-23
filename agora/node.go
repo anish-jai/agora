@@ -26,6 +26,7 @@ var (
 	errNotCached    = errors.New("no local copy, file was never read")
 	errDeclined     = errors.New("edit declined")
 	errRejected     = errors.New("old text missing or review said no")
+	errNotShared    = errors.New("not one of the orchestrator's files")
 )
 
 // transport is the slice of a network endpoint the node uses, *agoranet.Endpoint satisfies it.
@@ -73,6 +74,7 @@ type Node struct {
 	editReq    chan editReq
 	cachedReq  chan cachedReq
 	patchReq   chan patchReq
+	releaseReq chan releaseReq
 	peek       chan func() // tests only
 	quit       chan struct{}
 	done       chan struct{}
@@ -84,16 +86,18 @@ type Node struct {
 	orchHeard   time.Time // peers only, when the orchestrator last reached us
 	joined      bool
 	members     []string
-	cohort      []string          // members at the first split, majorities are counted over it
-	granted     int               // highest epoch we granted a takeover claim for
-	grantedTo   string            // who got that grant, so a lost one can be sent again
-	claim       *claim            // our own running takeover claim
-	nextClaim   time.Time         // no new claim of ours before this, gives the last one time to win
-	prevOrch    string            // orchestrator only: the one we replaced, until it is reaped
-	rosterEpoch int               // epoch our roster was published in
-	boot        int               // when we started or last started over, a JOIN carries it so a restart shows
-	boots       map[string]int    // orchestrator only: member -> boot of its latest JOIN
-	roster      map[string]string // path -> owner
+	cohort      []string                // members at the first split, majorities are counted over it
+	granted     int                     // highest epoch we granted a takeover claim for
+	grantedTo   string                  // who got that grant, so a lost one can be sent again
+	claim       *claim                  // our own running takeover claim
+	nextClaim   time.Time               // no new claim of ours before this, gives the last one time to win
+	prevOrch    string                  // orchestrator only: the one we replaced, until it is reaped
+	rosterEpoch int                     // epoch our roster was published in
+	boot        int                     // when we started or last started over, a JOIN carries it so a restart shows
+	boots       map[string]int          // orchestrator only: member -> boot of its latest JOIN
+	releases    map[int]*pendingRelease // our releases the orchestrator hasn't acked, by Seq
+	released    map[string]bool         // files we gave up and may no longer edit
+	roster      map[string]string       // path -> owner
 	version     int
 	lastHeard   map[string]time.Time   // orchestrator only
 	guards      map[string]*guard      // one per file we own
@@ -127,6 +131,9 @@ func NewNode(id string, t transport, dir string, isOrch bool, params *Params, po
 		editReq:    make(chan editReq),
 		cachedReq:  make(chan cachedReq),
 		patchReq:   make(chan patchReq),
+		releaseReq: make(chan releaseReq),
+		releases:   make(map[int]*pendingRelease),
+		released:   make(map[string]bool),
 		peek:       make(chan func()),
 		quit:       make(chan struct{}),
 		done:       make(chan struct{}),
@@ -310,6 +317,7 @@ func (n *Node) mainLoop() {
 			}
 			n.retryReads()
 			n.retryPatches()
+			n.retryReleases()
 		case reply := <-n.rosterReq:
 			reply <- rosterSnap{n.version, maps.Clone(n.roster)}
 		case reply := <-n.membersReq:
@@ -331,6 +339,8 @@ func (n *Node) mainLoop() {
 			n.readCached(req)
 		case req := <-n.patchReq:
 			n.startPatch(req)
+		case req := <-n.releaseReq:
+			n.startRelease(req)
 		case f := <-n.peek:
 			f()
 		}
@@ -388,7 +398,7 @@ func (n *Node) leased() bool {
 // fromOrch reports whether only an orchestrator sends this type of message.
 func fromOrch(t MsgType) bool {
 	switch t {
-	case MsgHello, MsgWelcome, MsgRoster, MsgHeartbeatAck, MsgCheckpointAck, MsgMirror:
+	case MsgHello, MsgWelcome, MsgRoster, MsgHeartbeatAck, MsgCheckpointAck, MsgMirror, MsgReleaseAck:
 		return true
 	}
 	return false
@@ -484,6 +494,12 @@ func (n *Node) handle(msg *Message) {
 		if n.isOrch {
 			n.onMirrorAck(msg)
 		}
+	case MsgRelease:
+		if n.isOrch {
+			n.onRelease(msg)
+		}
+	case MsgReleaseAck:
+		n.onReleaseAck(msg)
 	case MsgTakeover:
 		n.onTakeover(msg)
 	case MsgGrant:

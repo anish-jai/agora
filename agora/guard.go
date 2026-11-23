@@ -101,6 +101,7 @@ func (n *Node) syncGuards() {
 			close(g.quit)
 			delete(n.guards, path)
 			delete(n.edits, path)
+			delete(n.released, path)
 		}
 	}
 }
@@ -115,7 +116,7 @@ func (n *Node) stopGuards() {
 // doEdit opens or closes an edit window on a file we own, logging it on close.
 func (n *Node) doEdit(path string, begin bool) error {
 	g := n.guards[path]
-	if g == nil {
+	if g == nil || n.released[path] {
 		return errNotOwner
 	}
 	rec, open := n.edits[path]

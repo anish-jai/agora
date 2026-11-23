@@ -24,6 +24,8 @@ const (
 	MsgMirrorAck
 	MsgTakeover
 	MsgGrant
+	MsgRelease
+	MsgReleaseAck
 )
 
 // Message is the one flat packet type, each MsgType only fills the fields it needs.

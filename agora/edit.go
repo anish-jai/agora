@@ -12,9 +12,10 @@ import (
 	"time"
 )
 
-// patchReq is a RequestEdit call waiting on the main loop.
+// patchReq is a RequestEdit or RequestShared call waiting on the main loop.
 type patchReq struct {
 	path, old, new string
+	shared         bool // only if the orchestrator owns the file
 	reply          chan error
 }
 
@@ -27,9 +28,20 @@ type pendingPatch struct {
 // RequestEdit asks path's owner to replace the first old with new, blocking until done, declined or timeout.
 // A decline wraps errDeclined with the owner's reason.
 func (n *Node) RequestEdit(path, old, new string) error {
+	return n.requestEdit(path, old, new, false)
+}
+
+// RequestShared is RequestEdit for the orchestrator's files, the ones it kept at the split or was handed back.
+// It fails with errNotShared when a peer owns the file.
+func (n *Node) RequestShared(path, old, new string) error {
+	return n.requestEdit(path, old, new, true)
+}
+
+// requestEdit hands a patch to the main loop and waits for its result.
+func (n *Node) requestEdit(path, old, new string, shared bool) error {
 	reply := make(chan error, 1)
 	select {
-	case n.patchReq <- patchReq{path, old, new, reply}:
+	case n.patchReq <- patchReq{path, old, new, shared, reply}:
 	case <-n.done:
 		return errClosed
 	}
@@ -61,6 +73,10 @@ func reason(err error) string {
 
 // startPatch applies our own file's edit through the same dedup path as a remote one, or sends it to the owner.
 func (n *Node) startPatch(req patchReq) {
+	if req.shared && n.roster[req.path] != n.orch {
+		req.reply <- errNotShared
+		return
+	}
 	n.nextSeq++
 	if n.guards[req.path] != nil {
 		req.reply <- declined(reason(n.serveEdit(n.id, n.nextSeq, req.path, req.old, req.new)))
@@ -110,7 +126,7 @@ func (n *Node) onEditReply(msg *Message) {
 
 // serveEdit applies request from/seq at most once, answering repeats with the first result.
 func (n *Node) serveEdit(from string, seq int, path, old, new string) error {
-	if n.guards[path] == nil {
+	if n.guards[path] == nil || n.released[path] {
 		// not recorded, so a retry that reaches the real owner still applies
 		return errNotOwner
 	}
