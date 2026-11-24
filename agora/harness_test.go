@@ -1,4 +1,5 @@
-// A test room: one shared network, a first orchestrator "o" and peers "p1".."pN", each in its own temp dir.
+// A test room: a first orchestrator "o" and peers "p1".."pN" on one simulated network, each in its own
+// temp dir, or the same on real UDP sockets on localhost.
 
 package agora
 
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cmu440/agoranet"
+	"github.com/cmu440/agoraudp"
 )
 
 // seedFiles start out in the orchestrator's dir only, the nested one checks subdirectories survive the split.
@@ -25,10 +27,10 @@ var seedFiles = map[string]string{
 // testRoom is a running room plus what tests need to poke at it.
 type testRoom struct {
 	t      testing.TB
-	net    *agoranet.Network
+	net    *agoranet.Network // nil for a room on real sockets
 	params *Params
 	wlog   *WriteLog // shared by every node so all writes land on one clock
-	ids    []string  // "o" first, then the peers
+	ids    []string  // the first orchestrator first, then the peers
 	nodes  map[string]*Node
 	dirs   map[string]string
 }
@@ -55,35 +57,65 @@ func newTestRoom(t testing.TB, net *agoranet.Network, peers int) *testRoom {
 // newRoom is newTestRoom with the timers given, for benchmarks that vary them.
 func newRoom(t testing.TB, net *agoranet.Network, peers int, params *Params) *testRoom {
 	t.Helper()
+	ids := []string{"o"}
+	for i := 1; i <= peers; i++ {
+		ids = append(ids, fmt.Sprintf("p%d", i))
+	}
+	return startRoom(t, net, ids, params, func(id string) transport { return net.Endpoint(id) })
+}
+
+// newUDPRoom is newTestRoom on real UDP sockets on localhost, each node's id is its socket's address.
+func newUDPRoom(t testing.TB, peers int) *testRoom {
+	t.Helper()
+	var ids []string
+	for range peers + 1 {
+		// a socket on a free port, closed so the node can take the port over
+		e, err := agoraudp.Listen("127.0.0.1:0", nil)
+		if err != nil {
+			t.Fatalf("finding a free port: %v", err)
+		}
+		ids = append(ids, e.ID())
+		e.Close()
+	}
+	return startRoom(t, nil, ids, testParams(), func(id string) transport {
+		e, err := agoraudp.Listen(id, ids)
+		if err != nil {
+			t.Fatalf("listening on %s: %v", id, err)
+		}
+		return e
+	})
+}
+
+// startRoom runs a node per id, the first as orchestrator, each attached by attach, and waits until all
+// have joined and hold a lease.
+func startRoom(t testing.TB, net *agoranet.Network, ids []string, params *Params, attach func(id string) transport) *testRoom {
+	t.Helper()
 	r := &testRoom{
 		t:      t,
 		net:    net,
 		params: params,
 		wlog:   new(WriteLog),
-		ids:    []string{"o"},
+		ids:    ids,
 		nodes:  make(map[string]*Node),
 		dirs:   make(map[string]string),
-	}
-	for i := 1; i <= peers; i++ {
-		r.ids = append(r.ids, fmt.Sprintf("p%d", i))
 	}
 	for _, id := range r.ids {
 		r.dirs[id] = t.TempDir()
 	}
 	for path, data := range seedFiles {
-		full := filepath.Join(r.dirs["o"], filepath.FromSlash(path))
+		full := filepath.Join(r.dirs[ids[0]], filepath.FromSlash(path))
 		os.MkdirAll(filepath.Dir(full), 0755)
 		if err := os.WriteFile(full, []byte(data), 0644); err != nil {
 			t.Fatalf("seeding %s: %v", path, err)
 		}
 	}
 	for _, id := range r.ids {
-		r.nodes[id] = NewNode(id, net.Endpoint(id), r.dirs[id], id == "o", r.params, DefaultPolicy(), r.wlog)
+		r.nodes[id] = NewNode(id, attach(id), r.dirs[id], id == ids[0], r.params, DefaultPolicy(), r.wlog)
 	}
 	t.Cleanup(r.close)
 	// peers only learn the full member list from the next roster, so check the orchestrator's view
 	waitFor(t, 2*time.Second, func() bool {
-		members := r.nodes["o"].Members()
+		members := r.nodes[ids[0]].Members()
 		for _, id := range r.ids {
 			if !slices.Contains(members, id) || !slices.Contains(r.nodes[id].Members(), id) {
 				return false
@@ -120,10 +152,11 @@ func waitFor(t testing.TB, timeout time.Duration, cond func() bool, what string)
 // splitAndWait splits on the orchestrator and waits until every node holds the same roster.
 func (r *testRoom) splitAndWait() (int, map[string]string) {
 	r.t.Helper()
-	if err := r.nodes["o"].Split(); err != nil {
+	o := r.nodes[r.ids[0]]
+	if err := o.Split(); err != nil {
 		r.t.Fatalf("split: %v", err)
 	}
-	version, roster := r.nodes["o"].Roster()
+	version, roster := o.Roster()
 	r.waitRoster(version, roster)
 	return version, roster
 }
@@ -154,7 +187,9 @@ func (r *testRoom) close() {
 func (r *testRoom) kill(id string) {
 	dead := r.nodes[id]
 	delete(r.nodes, id)
-	r.net.Kill(id)
+	if r.net != nil {
+		r.net.Kill(id)
+	}
 	dead.Close()
 }
 

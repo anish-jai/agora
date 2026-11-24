@@ -38,37 +38,51 @@ func pollUntil(b *testing.B, cond func() bool, what string) {
 
 // BenchmarkRead times remote Reads of a 10 KB file in rooms of 2 to 8 nodes, clean and at 1% drop.
 func BenchmarkRead(b *testing.B) {
-	const path = "bench.txt"
-	data := strings.Repeat("x", 10*1024)
 	for _, drop := range []int{0, 1} {
 		for size := 2; size <= 8; size++ {
 			b.Run(fmt.Sprintf("drop=%d/size=%d", drop, size), func(b *testing.B) {
-				r := newTestRoom(b, agoranet.NewNetwork(), size-1)
-				if err := os.WriteFile(filepath.Join(r.dirs["o"], path), []byte(data), 0644); err != nil {
-					b.Fatalf("seeding %s: %v", path, err)
-				}
-				_, roster := r.splitAndWait()
-				reader := r.ids[0]
-				if roster[path] == reader {
-					reader = r.ids[1]
-				}
-				// faults go on after the split so setup time stays out of the numbers
-				r.net.SetDropPercent(drop)
-				n := r.nodes[reader]
-				samples := make([]time.Duration, 0, b.N)
-				b.ResetTimer()
-				for range b.N {
-					start := time.Now()
-					got, err := n.Read(path)
-					samples = append(samples, time.Since(start))
-					if err != nil || len(got) != len(data) {
-						b.Fatalf("%s reading %s from %s: %d bytes, %v", reader, path, roster[path], len(got), err)
-					}
-				}
-				reportLatency(b, samples)
+				net := agoranet.NewNetwork()
+				benchReads(b, newTestRoom(b, net, size-1), func() { net.SetDropPercent(drop) })
 			})
 		}
 	}
+}
+
+// BenchmarkReadUDP times the same reads over real UDP sockets on localhost, in rooms of 3, 5 and 8.
+func BenchmarkReadUDP(b *testing.B) {
+	for _, size := range []int{3, 5, 8} {
+		b.Run(fmt.Sprintf("size=%d", size), func(b *testing.B) {
+			benchReads(b, newUDPRoom(b, size-1), func() {})
+		})
+	}
+}
+
+// benchReads seeds a 10 KB file, splits, runs faults and times one node reading it from its owner.
+func benchReads(b *testing.B, r *testRoom, faults func()) {
+	const path = "bench.txt"
+	data := strings.Repeat("x", 10*1024)
+	if err := os.WriteFile(filepath.Join(r.dirs[r.ids[0]], path), []byte(data), 0644); err != nil {
+		b.Fatalf("seeding %s: %v", path, err)
+	}
+	_, roster := r.splitAndWait()
+	reader := r.ids[0]
+	if roster[path] == reader {
+		reader = r.ids[1]
+	}
+	// faults go on after the split so setup time stays out of the numbers
+	faults()
+	n := r.nodes[reader]
+	samples := make([]time.Duration, 0, b.N)
+	b.ResetTimer()
+	for range b.N {
+		start := time.Now()
+		got, err := n.Read(path)
+		samples = append(samples, time.Since(start))
+		if err != nil || len(got) != len(data) {
+			b.Fatalf("%s reading %s from %s: %d bytes, %v", reader, path, roster[path], len(got), err)
+		}
+	}
+	reportLatency(b, samples)
 }
 
 // BenchmarkEditRequest times cross-owner edit requests in a room of 3 at 0, 1 and 10% drop.
