@@ -32,7 +32,7 @@ func isWhole(data, seed string) bool {
 }
 
 // ownedBy returns some path in roster that owner owns.
-func ownedBy(t *testing.T, roster map[string]string, owner string) string {
+func ownedBy(t testing.TB, roster map[string]string, owner string) string {
 	for path, o := range roster {
 		if o == owner {
 			return path

@@ -27,6 +27,7 @@ type Network struct {
 	drop     int
 	dup      int
 	maxDelay time.Duration
+	sent     int64 // bytes handed to send, before any faults
 }
 
 // Endpoint is one node's attachment to the network.
@@ -94,6 +95,13 @@ func (n *Network) Heal() {
 	n.mu.Unlock()
 }
 
+// BytesSent returns how many bytes endpoints have sent, counting each broadcast copy.
+func (n *Network) BytesSent() int64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.sent
+}
+
 // Kill drops everything to and from id until Revive.
 func (n *Network) Kill(id string) {
 	n.mu.Lock()
@@ -125,6 +133,7 @@ func (n *Network) connectedLocked(from, to string) bool {
 func (n *Network) send(from, to string, data []byte) {
 	n.mu.Lock()
 	drop, dup, maxDelay := n.drop, n.dup, n.maxDelay
+	n.sent += int64(len(data))
 	n.mu.Unlock()
 	if rand.IntN(100) < drop {
 		return

@@ -88,3 +88,17 @@ func TestDuplicateAndDelay(t *testing.T) {
 	}
 	expectNone(t, b, "after all duplicates")
 }
+
+// TestBytesSent checks the byte count covers each send and each broadcast copy, lost or not.
+func TestBytesSent(t *testing.T) {
+	n := NewNetwork()
+	a := n.Endpoint("a")
+	n.Endpoint("b")
+	n.Endpoint("c")
+	n.SetDropPercent(100)
+	a.Send("b", []byte("four"))
+	a.Broadcast([]byte("hi"))
+	if got := n.BytesSent(); got != 8 {
+		t.Fatalf("bytes sent: got %d, want 8", got)
+	}
+}

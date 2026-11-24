@@ -49,10 +49,16 @@ func testParams() *Params {
 // Set faults on net before calling to test joining under loss.
 func newTestRoom(t testing.TB, net *agoranet.Network, peers int) *testRoom {
 	t.Helper()
+	return newRoom(t, net, peers, testParams())
+}
+
+// newRoom is newTestRoom with the timers given, for benchmarks that vary them.
+func newRoom(t testing.TB, net *agoranet.Network, peers int, params *Params) *testRoom {
+	t.Helper()
 	r := &testRoom{
 		t:      t,
 		net:    net,
-		params: testParams(),
+		params: params,
 		wlog:   new(WriteLog),
 		ids:    []string{"o"},
 		nodes:  make(map[string]*Node),
@@ -74,11 +80,7 @@ func newTestRoom(t testing.TB, net *agoranet.Network, peers int) *testRoom {
 	for _, id := range r.ids {
 		r.nodes[id] = NewNode(id, net.Endpoint(id), r.dirs[id], id == "o", r.params, DefaultPolicy(), r.wlog)
 	}
-	t.Cleanup(func() {
-		for _, n := range r.nodes {
-			n.Close()
-		}
-	})
+	t.Cleanup(r.close)
 	// peers only learn the full member list from the next roster, so check the orchestrator's view
 	waitFor(t, 2*time.Second, func() bool {
 		members := r.nodes["o"].Members()
@@ -138,6 +140,14 @@ func (r *testRoom) waitRoster(version int, roster map[string]string) {
 		}
 		return true
 	}, fmt.Sprintf("every node on roster version %d", version))
+}
+
+// close shuts every node down, so a benchmark that builds a room per iteration keeps only one running.
+func (r *testRoom) close() {
+	for id, n := range r.nodes {
+		n.Close()
+		delete(r.nodes, id)
+	}
 }
 
 // kill crashes id: its packets stop and its node is closed and taken out of the room.
