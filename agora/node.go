@@ -440,6 +440,9 @@ func (n *Node) adopt(orch string, epoch int) {
 	clear(n.hbSent)
 	if n.joined {
 		n.shipCheckpoint()
+		// what we mirrored as standby may be the only copy of a dead owner's files
+		n.cp.upload = maps.Clone(n.cp.acked)
+		delete(n.cp.upload, n.id)
 	}
 }
 

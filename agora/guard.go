@@ -129,7 +129,7 @@ func (n *Node) doEdit(path string, begin bool) error {
 		}
 		// the guard has taken this before BeginEdit returns, so no read is mid-file
 		g.begin <- struct{}{}
-		// zero LeaseUntil on the orchestrator, which is never fenced
+		// zero LeaseUntil on the orchestrator, its majority is its lease
 		n.edits[path] = WriteRecord{Node: n.id, Path: path, Start: time.Now(), LeaseUntil: n.leaseUntil}
 		return nil
 	}

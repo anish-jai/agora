@@ -23,6 +23,7 @@ type checkpoints struct {
 
 	standby  string         // orchestrator only: whose acks mirrored counts
 	mirrored map[string]int // orchestrator only: owner -> highest seq the standby confirmed
+	upload   map[string]int // owner -> seq of a mirrored checkpoint the new orchestrator hasn't taken from us yet
 }
 
 // logEntry is one accepted checkpoint in the orchestrator's append-only log.
@@ -73,42 +74,68 @@ func (n *Node) shipCheckpoint() {
 }
 
 // resendCheckpoint retries the unacked checkpoint, the first one or its ack may have been lost.
+// After a takeover it also offers the new orchestrator what we mirrored for the old one.
 func (n *Node) resendCheckpoint() {
 	if n.cp.unacked != nil {
 		n.send(n.orch, n.cp.unacked)
 	}
+	for owner, seq := range n.cp.upload {
+		n.send(n.orch, &Message{Type: MsgCheckpoint, Owner: owner, Seq: seq, Files: n.shadowOf(owner)})
+	}
 }
 
-// onCheckpointAck clears the pending checkpoint, acks for older ones are ignored.
+// shadowOf collects the shadow copies of the files owner holds in the roster.
+func (n *Node) shadowOf(owner string) map[string][]byte {
+	files := make(map[string][]byte)
+	for path, o := range n.roster {
+		if data, ok := n.cp.shadow[path]; ok && o == owner {
+			files[path] = data
+		}
+	}
+	return files
+}
+
+// onCheckpointAck clears the pending checkpoint or upload, acks for older ones are ignored.
 func (n *Node) onCheckpointAck(msg *Message) {
+	if msg.Owner != "" {
+		if n.cp.upload[msg.Owner] == msg.Seq {
+			delete(n.cp.upload, msg.Owner)
+		}
+		return
+	}
 	if n.cp.unacked != nil && msg.Seq == n.cp.unacked.Seq {
 		n.cp.unacked = nil
 	}
 }
 
 // onCheckpoint stores a member's files as shadow copies, skipping duplicates and stale ones.
+// A former standby may send one on behalf of another owner, possibly a dead one whose only copy it held.
 // The ack waits until the checkpoint has its second copy.
 func (n *Node) onCheckpoint(msg *Message) {
 	if !slices.Contains(n.members, msg.From) {
 		return
 	}
-	if msg.Seq > n.cp.acked[msg.From] {
+	owner := msg.From
+	if msg.Owner != "" {
+		owner = msg.Owner
+	}
+	if msg.Seq > n.cp.acked[owner] {
 		var paths []string
 		for path, data := range msg.Files {
-			// only the current owner may overwrite a shadow copy
-			if n.roster[path] == msg.From {
+			// only the current owner's files may overwrite a shadow copy
+			if n.roster[path] == owner {
 				n.cp.shadow[path] = data
 				paths = append(paths, path)
 			}
 		}
 		slices.Sort(paths)
-		n.cp.acked[msg.From] = msg.Seq
-		n.cp.log = append(n.cp.log, logEntry{msg.From, msg.Seq, paths, time.Now()})
+		n.cp.acked[owner] = msg.Seq
+		n.cp.log = append(n.cp.log, logEntry{owner, msg.Seq, paths, time.Now()})
 		n.mirrorPending()
 	}
 	// re-ack duplicates too, the first ack may have been lost
-	if sb := n.standby(); sb == "" || sb == msg.From || n.cp.mirrored[msg.From] >= msg.Seq {
-		n.send(msg.From, &Message{Type: MsgCheckpointAck, Seq: msg.Seq})
+	if sb := n.standby(); sb == "" || sb == msg.From || sb == owner || n.cp.mirrored[owner] >= msg.Seq {
+		n.send(msg.From, &Message{Type: MsgCheckpointAck, Owner: msg.Owner, Seq: msg.Seq})
 	}
 }
 
@@ -128,13 +155,7 @@ func (n *Node) mirrorPending() {
 		if owner == sb || n.cp.mirrored[owner] >= seq {
 			continue
 		}
-		files := make(map[string][]byte)
-		for path, o := range n.roster {
-			if data, ok := n.cp.shadow[path]; ok && o == owner {
-				files[path] = data
-			}
-		}
-		n.send(sb, &Message{Type: MsgMirror, Owner: owner, Seq: seq, Files: files})
+		n.send(sb, &Message{Type: MsgMirror, Owner: owner, Seq: seq, Files: n.shadowOf(owner)})
 	}
 }
 

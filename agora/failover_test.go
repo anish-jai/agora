@@ -496,3 +496,33 @@ func TestHandoverToDeadTargetTimesOut(t *testing.T) {
 		t.Fatalf("o editing after the failed handover: %v", err)
 	}
 }
+
+// TestSuccessorGetsMirrorFromStandby makes a peer other than the standby win the election, and checks
+// the standby hands over what it mirrored, here the dead orchestrator's last edit.
+func TestSuccessorGetsMirrorFromStandby(t *testing.T) {
+	r := newTestRoom(t, agoranet.NewNetwork(), 4)
+	_, roster := r.splitAndWait()
+	own := ownedBy(t, roster, "o")
+	const want = "only the standby has this\n"
+	editFile(t, r, "o", own, want)
+	waitFor(t, 2*time.Second, func() bool { return shadowOf(r, "p1", own) == want }, "standby p1 holding o's edit")
+	// everyone else has already promised away the epochs p1 will claim first
+	for _, id := range []string{"p2", "p3", "p4"} {
+		n := r.nodes[id]
+		n.inLoop(func() { n.granted = 3 })
+	}
+	r.kill("o")
+
+	orch, _ := r.waitOrch(1)
+	if orch == "p1" {
+		t.Fatalf("the standby p1 won, the test needs another successor")
+	}
+	var heir string
+	waitFor(t, 5*time.Second, func() bool {
+		heir = r.nodes[orch].Owner(own)
+		return heir != "o" && r.readFile(heir, own) == want
+	}, own+" at a live owner with the orchestrator's last edit")
+	if heir != orch {
+		t.Fatalf("%s went to %s, want the successor %s", own, heir, orch)
+	}
+}

@@ -151,7 +151,8 @@ func (n *Node) becomeOrch(epoch int) {
 	}
 	n.prevOrch = n.orch
 	n.isOrch, n.orch, n.epoch, n.rosterEpoch, n.claim = true, n.id, epoch, epoch, nil
-	n.cp.unacked = nil
+	// the lease we held as a peer no longer governs our writes, the majority does
+	n.cp.unacked, n.cp.upload, n.leaseUntil = nil, nil, time.Time{}
 	clear(n.hbSent)
 	// A member cut off with the old orchestrator may hold its lease for DeadMillis + LeaseMillis more,
 	// so everyone gets that long, on top of the usual wait, to show up before their files can move.
