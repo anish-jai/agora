@@ -1,0 +1,119 @@
+<!doctype html>
+<!-- The Agora demo page: who owns each file right now, and buttons to edit, read and break the room. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agora Room</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --card: #ffffff; --ink: #1c1c1a; --muted: #6b6b66; --line: #e2e1dc;
+    --bad: #c2410c; --o: #2563eb; --p1: #15803d; --p2: #c2410c; --other: #7c3aed;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615; --card: #20201e; --ink: #ecebe6; --muted: #9b9a93; --line: #34332f;
+      --bad: #fb923c; --o: #60a5fa; --p1: #4ade80; --p2: #fb923c; --other: #a78bfa;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 16px; background: var(--bg); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; display: grid; gap: 16px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  h1 { font-size: 20px; margin: 0 auto 0 0; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; }
+  button, select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
+                   border-radius: 6px; padding: 3px 9px; cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  .nodes { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+  .node { border: 1px solid var(--line); border-left: 4px solid var(--c); border-radius: 8px; padding: 10px; }
+  .node.down { opacity: .45; }
+  .node b { color: var(--c); font-size: 16px; }
+  .role { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; margin-left: 6px; color: var(--muted); }
+  .status { float: right; font-size: 12px; color: var(--muted); }
+  .status.warn { color: var(--bad); font-weight: 600; }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; margin: 8px 0; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--c); }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 6px 4px; border-top: 1px solid var(--line); }
+  tr:first-child td { border-top: 0; }
+  td.acts { text-align: right; white-space: nowrap; }
+  .owner { font-weight: 600; color: var(--c); }
+  .tag { font-size: 11px; color: var(--muted); margin-left: 6px; }
+  pre { margin: 0; padding: 10px; background: var(--bg); border-radius: 6px; overflow-x: auto; min-height: 40px; }
+  ol { margin: 0; padding: 0; list-style: none; font: 12px/1.6 ui-monospace, monospace; max-height: 240px; overflow-y: auto; }
+  code { font: 13px ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Agora room <span id="lead" class="tag"></span></h1>
+    <label>acting as <select id="as"></select></label>
+    <button onclick="act('split')">Split again</button>
+    <button onclick="act('heal')">Heal network</button>
+  </header>
+  <section><h2>Nodes</h2><div id="nodes" class="nodes"></div></section>
+  <section><h2>Who owns each file</h2><table id="files"></table></section>
+  <section><h2 id="readTitle">Read a file</h2><pre id="read">Click Read on a file.</pre></section>
+  <section><h2>Events</h2><ol id="events"></ol></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const known = ['o', 'p1', 'p2'];
+const color = id => known.includes(id) ? `var(--${id})` : 'var(--other)';
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+async function act(action, as = $('as').value, path = '') {
+  const res = await fetch('/api/do', { method: 'POST', body: JSON.stringify({ Action: action, As: as, Path: path }) });
+  const out = await res.json();
+  if (action === 'read') {
+    $('readTitle').textContent = `${path} as read by ${as}`;
+    $('read').textContent = out.Msg || out.Text;
+  }
+  poll();
+}
+
+function render(s) {
+  $('lead').textContent = s.Lead ? `orchestrator ${s.Lead}, epoch ${s.Epoch}` : 'no orchestrator';
+  const as = $('as');
+  if (as.options.length !== s.Nodes.length) {
+    as.innerHTML = s.Nodes.map(n => `<option>${esc(n.ID)}</option>`).join('');
+    as.value = s.Nodes.length > 1 ? s.Nodes[1].ID : s.Nodes[0].ID;
+  }
+  $('nodes').innerHTML = s.Nodes.map(n => `
+    <div class="node ${n.Status === 'dead' ? 'down' : ''}" style="--c:${color(n.ID)}">
+      <b>${esc(n.ID)}</b><span class="role">${esc(n.Role)}</span>
+      <span class="status ${n.Status === 'ok' ? '' : 'warn'}">${esc(n.Status)}</span>
+      <div class="bar" title="lease left"><i style="width:${Math.round(n.Lease * 100)}%"></i></div>
+      <div class="row">${n.Status === 'dead'
+        ? `<button onclick="act('restart','${esc(n.ID)}')">Restart</button>`
+        : `<button onclick="act('kill','${esc(n.ID)}')">Kill</button>
+           <button onclick="act('isolate','${esc(n.ID)}')">Isolate</button>
+           <button onclick="act('done','${esc(n.ID)}')">Done</button>`}</div>
+    </div>`).join('');
+  $('files').innerHTML = s.Files.map(f => `
+    <tr>
+      <td><code>${esc(f.Path)}</code></td>
+      <td><span class="owner" style="--c:${color(f.Owner)}">${esc(f.Owner)}</span>
+        ${f.Shared ? '<span class="tag">shared</span>' : ''}${f.Editing ? '<span class="tag">🔒 editing</span>' : ''}</td>
+      <td class="acts">
+        <button onclick="act('edit', undefined, '${esc(f.Path)}')">Edit</button>
+        <button onclick="act('read', undefined, '${esc(f.Path)}')">Read</button>
+        <button onclick="act('release', undefined, '${esc(f.Path)}')">Release</button>
+      </td>
+    </tr>`).join('');
+  $('events').innerHTML = s.Events.slice().reverse().map(e => `<li>${esc(e)}</li>`).join('');
+}
+
+async function poll() {
+  try { render(await (await fetch('/api/state')).json()); } catch (e) { $('lead').textContent = 'demo server not reachable'; }
+}
+poll();
+setInterval(poll, 300);
+</script>
+</body>
+</html>
