@@ -4,8 +4,12 @@
 package agora
 
 import (
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -126,6 +130,7 @@ func (n *Node) onRelease(msg *Message) {
 		n.publish()
 		n.syncGuards()
 		n.shipCheckpoint()
+		n.notify(fmt.Sprintf("%s released %s", msg.From, strings.Join(slices.Sorted(maps.Keys(msg.Files)), ", ")))
 	}
 	if sb := n.standby(); sb == "" || n.cp.mirrored[n.id] >= n.cp.acked[n.id] {
 		n.send(msg.From, &Message{Type: MsgReleaseAck, Seq: msg.Seq})

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -45,6 +46,7 @@ func (n *Node) quorate() bool {
 // demote turns us back into a peer with no lease and no orchestrator, free to follow or elect the next one.
 func (n *Node) demote() {
 	n.endHandover(errTimeout)
+	clear(n.deliveries)
 	n.isOrch, n.orch, n.prevOrch, n.cp.standby = false, "", "", ""
 	n.orchHeard, n.leaseUntil = time.Time{}, time.Time{}
 	clear(n.lastHeard)
@@ -62,6 +64,12 @@ func (n *Node) reapDead() {
 func (n *Node) remove(gone func(string) bool) {
 	if !slices.ContainsFunc(n.members, gone) {
 		return
+	}
+	var left []string
+	for _, m := range n.members {
+		if gone(m) {
+			left = append(left, m)
+		}
 	}
 	n.members = slices.DeleteFunc(n.members, gone)
 	load := make(map[string]int)
@@ -99,6 +107,7 @@ func (n *Node) remove(gone func(string) bool) {
 	n.publish()
 	// we may have inherited files, the standby needs them under our name
 	n.shipCheckpoint()
+	n.notify(strings.Join(left, ", ") + " dropped out, its files were reassigned")
 }
 
 // restore writes our shadow copy of path into our own dir, for a file we are taking over.

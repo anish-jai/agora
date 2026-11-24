@@ -5,6 +5,7 @@
 package agora
 
 import (
+	"fmt"
 	"slices"
 	"time"
 )
@@ -175,4 +176,5 @@ func (n *Node) becomeOrch(epoch int) {
 	n.t.Broadcast(n.wire(&Message{Type: MsgHello}))
 	n.publish()
 	n.shipCheckpoint()
+	n.notify(fmt.Sprintf("%s took over as orchestrator at epoch %d", n.id, epoch))
 }

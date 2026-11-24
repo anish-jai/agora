@@ -27,6 +27,9 @@ const (
 	MsgRelease
 	MsgReleaseAck
 	MsgHandover
+	MsgNotice
+	MsgNoticeAck
+	MsgEscalate
 )
 
 // Message is the one flat packet type, each MsgType only fills the fields it needs.
@@ -46,6 +49,7 @@ type Message struct {
 	Files       map[string][]byte // roster handoff and checkpoints carry whole files
 	Old         string            // exact patch: replace Old with New
 	New         string
+	Text        string // a notice
 	OK          bool
 	Reason      string
 	LeaseMs     int // granted on MsgHeartbeatAck

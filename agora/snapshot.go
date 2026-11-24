@@ -17,6 +17,7 @@ type Snapshot struct {
 	Roster            map[string]string
 	Members, Cohort   []string
 	Editing           []string // files with an open edit
+	Inbox             int      // notices waiting to be read with Inbox
 }
 
 // Snapshot returns a copy of this node's current view, the zero Snapshot once closed.
@@ -36,7 +37,7 @@ func (n *Node) snapshot() Snapshot {
 		ID: n.id, Orch: n.orch, IsOrch: n.isOrch, Leased: n.leased(),
 		Epoch: n.epoch, Version: n.version,
 		Roster: maps.Clone(n.roster), Members: slices.Clone(n.members), Cohort: slices.Clone(n.cohort),
-		Editing: slices.Sorted(maps.Keys(n.edits)),
+		Editing: slices.Sorted(maps.Keys(n.edits)), Inbox: len(n.unread),
 	}
 	if n.isOrch {
 		s.Standby = n.standby()

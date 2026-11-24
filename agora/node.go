@@ -79,6 +79,8 @@ type Node struct {
 	releaseReq  chan releaseReq
 	handoverReq chan handoverReq
 	snapReq     chan chan Snapshot
+	noticeReq   chan noticeReq
+	inboxReq    chan chan []Notice
 	peek        chan func() // tests only
 	quit        chan struct{}
 	done        chan struct{}
@@ -104,6 +106,10 @@ type Node struct {
 	handing     *handover               // orchestrator only: our planned handover in progress
 	handedTo    string                  // who our orchestrator named as its successor
 	handedEpoch int                     // and for which epoch
+	unread      []Notice                // notices not yet taken with Inbox
+	heard       map[string]bool         // notices we already filed, by "From/Seq"
+	notices     map[int]*pendingNotice  // our notices the orchestrator hasn't acked, by Seq
+	deliveries  map[string]*delivery    // orchestrator only: notices some members haven't acked, by "From/Seq"
 	roster      map[string]string       // path -> owner
 	version     int
 	lastHeard   map[string]time.Time   // orchestrator only
@@ -141,6 +147,11 @@ func NewNode(id string, t transport, dir string, isOrch bool, params *Params, po
 		releaseReq:  make(chan releaseReq),
 		handoverReq: make(chan handoverReq),
 		snapReq:     make(chan chan Snapshot),
+		noticeReq:   make(chan noticeReq),
+		inboxReq:    make(chan chan []Notice),
+		heard:       make(map[string]bool),
+		notices:     make(map[int]*pendingNotice),
+		deliveries:  make(map[string]*delivery),
 		releases:    make(map[int]*pendingRelease),
 		released:    make(map[string]bool),
 		peek:        make(chan func()),
@@ -169,6 +180,8 @@ func NewNode(id string, t transport, dir string, isOrch bool, params *Params, po
 	if isOrch {
 		n.orch, n.joined, n.members = id, true, []string{id}
 	}
+	// request ids are "id/Seq", starting at the boot time keeps a restarted node's apart from its old ones
+	n.nextSeq = n.boot
 	go n.mainLoop()
 	go n.readLoop()
 	return n
@@ -327,6 +340,7 @@ func (n *Node) mainLoop() {
 			n.retryReads()
 			n.retryPatches()
 			n.retryReleases()
+			n.retryNotices()
 		case reply := <-n.rosterReq:
 			reply <- rosterSnap{n.version, maps.Clone(n.roster)}
 		case reply := <-n.membersReq:
@@ -354,6 +368,11 @@ func (n *Node) mainLoop() {
 			n.startHandover(req)
 		case reply := <-n.snapReq:
 			reply <- n.snapshot()
+		case req := <-n.noticeReq:
+			n.startNotice(req)
+		case reply := <-n.inboxReq:
+			reply <- n.unread
+			n.unread = nil
 		case f := <-n.peek:
 			f()
 		}
@@ -522,6 +541,18 @@ func (n *Node) handle(msg *Message) {
 		n.onReleaseAck(msg)
 	case MsgHandover:
 		n.onHandover(msg)
+	case MsgNotice, MsgEscalate:
+		if n.isOrch {
+			n.onNotice(msg)
+		} else if msg.From == n.orch {
+			n.onDelivery(msg)
+		}
+	case MsgNoticeAck:
+		if n.isOrch {
+			n.onDelivered(msg)
+		} else if msg.From == n.orch {
+			n.onNoticeAck(msg)
+		}
 	case MsgTakeover:
 		n.onTakeover(msg)
 	case MsgGrant:
