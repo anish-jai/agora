@@ -78,6 +78,7 @@ type Node struct {
 	patchReq    chan patchReq
 	releaseReq  chan releaseReq
 	handoverReq chan handoverReq
+	snapReq     chan chan Snapshot
 	peek        chan func() // tests only
 	quit        chan struct{}
 	done        chan struct{}
@@ -139,6 +140,7 @@ func NewNode(id string, t transport, dir string, isOrch bool, params *Params, po
 		patchReq:    make(chan patchReq),
 		releaseReq:  make(chan releaseReq),
 		handoverReq: make(chan handoverReq),
+		snapReq:     make(chan chan Snapshot),
 		releases:    make(map[int]*pendingRelease),
 		released:    make(map[string]bool),
 		peek:        make(chan func()),
@@ -350,6 +352,8 @@ func (n *Node) mainLoop() {
 			n.startRelease(req)
 		case req := <-n.handoverReq:
 			n.startHandover(req)
+		case reply := <-n.snapReq:
+			reply <- n.snapshot()
 		case f := <-n.peek:
 			f()
 		}
