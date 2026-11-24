@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- The Agora demo page: who owns each file right now, and buttons to edit, read and break the room. -->
+<!-- The Agora demo page: who owns each file right now, notices, and buttons to edit, read and break the room. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -43,6 +43,9 @@
   td.acts { text-align: right; white-space: nowrap; }
   .owner { font-weight: 600; color: var(--c); }
   .tag { font-size: 11px; color: var(--muted); margin-left: 6px; }
+  .send { display: flex; gap: 6px; margin-bottom: 10px; }
+  .send input { flex: 1; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
+                border-radius: 6px; padding: 3px 9px; min-width: 0; }
   pre { margin: 0; padding: 10px; background: var(--bg); border-radius: 6px; overflow-x: auto; min-height: 40px; }
   ol { margin: 0; padding: 0; list-style: none; font: 12px/1.6 ui-monospace, monospace; max-height: 240px; overflow-y: auto; }
   code { font: 13px ui-monospace, monospace; }
@@ -54,12 +57,19 @@
     <h1>Agora room <span id="lead" class="tag"></span></h1>
     <label>acting as <select id="as"></select></label>
     <button onclick="act('split')">Split again</button>
-    <button onclick="act('heal')">Heal network</button>
+    <button id="heal" onclick="act('heal')">Heal network</button>
   </header>
   <section><h2>Nodes</h2><div id="nodes" class="nodes"></div></section>
   <section><h2>Who owns each file</h2><table id="files"></table></section>
   <section><h2 id="readTitle">Read a file</h2><pre id="read">Click Read on a file.</pre></section>
-  <section><h2>Events</h2><ol id="events"></ol></section>
+  <section><h2>Events</h2>
+    <div class="send">
+      <input id="note" placeholder="a notice for everyone">
+      <button onclick="act('notice', undefined, '', $('note').value)">Send</button>
+      <button onclick="act('escalate', undefined, '', $('note').value)">Escalate</button>
+    </div>
+    <ol id="events"></ol>
+  </section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -67,33 +77,36 @@ const known = ['o', 'p1', 'p2'];
 const color = id => known.includes(id) ? `var(--${id})` : 'var(--other)';
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
-async function act(action, as = $('as').value, path = '') {
-  const res = await fetch('/api/do', { method: 'POST', body: JSON.stringify({ Action: action, As: as, Path: path }) });
+async function act(action, as = $('as').value, path = '', text = '') {
+  const res = await fetch('/api/do', { method: 'POST', body: JSON.stringify({ Action: action, As: as, Path: path, Text: text }) });
   const out = await res.json();
-  if (action === 'read') {
-    $('readTitle').textContent = `${path} as read by ${as}`;
-    $('read').textContent = out.Msg || out.Text;
+  if (action === 'read' || action === 'inbox') {
+    $('readTitle').textContent = action === 'read' ? `${path} as read by ${as}` : `${as}'s inbox`;
+    $('read').textContent = out.Msg || out.Text || '(empty)';
   }
   poll();
 }
 
 function render(s) {
-  $('lead').textContent = s.Lead ? `orchestrator ${s.Lead}, epoch ${s.Epoch}` : 'no orchestrator';
+  $('lead').textContent = (s.Lead ? `orchestrator ${s.Lead}, epoch ${s.Epoch}` : 'no orchestrator') + (s.Local ? ` · this laptop is ${s.Local}` : '');
+  $('heal').hidden = !!s.Local;
   const as = $('as');
-  if (as.options.length !== s.Nodes.length) {
-    as.innerHTML = s.Nodes.map(n => `<option>${esc(n.ID)}</option>`).join('');
-    as.value = s.Nodes.length > 1 ? s.Nodes[1].ID : s.Nodes[0].ID;
+  const drivable = s.Local ? [s.Local] : s.Nodes.map(n => n.ID);
+  if (as.options.length !== drivable.length) {
+    as.innerHTML = drivable.map(id => `<option>${esc(id)}</option>`).join('');
+    as.value = drivable[Math.min(1, drivable.length - 1)];
   }
   $('nodes').innerHTML = s.Nodes.map(n => `
     <div class="node ${n.Status === 'dead' ? 'down' : ''}" style="--c:${color(n.ID)}">
       <b>${esc(n.ID)}</b><span class="role">${esc(n.Role)}</span>
       <span class="status ${n.Status === 'ok' ? '' : 'warn'}">${esc(n.Status)}</span>
       <div class="bar" title="lease left"><i style="width:${Math.round(n.Lease * 100)}%"></i></div>
-      <div class="row">${n.Status === 'dead'
+      <div class="row">${s.Local && n.ID !== s.Local ? '' : n.Status === 'dead'
         ? `<button onclick="act('restart','${esc(n.ID)}')">Restart</button>`
-        : `<button onclick="act('kill','${esc(n.ID)}')">Kill</button>
-           <button onclick="act('isolate','${esc(n.ID)}')">Isolate</button>
-           <button onclick="act('done','${esc(n.ID)}')">Done</button>`}</div>
+        : `${s.Local ? '' : `<button onclick="act('kill','${esc(n.ID)}')">Kill</button>
+           <button onclick="act('isolate','${esc(n.ID)}')">Isolate</button>`}
+           <button onclick="act('done','${esc(n.ID)}')">Done</button>
+           <button onclick="act('inbox','${esc(n.ID)}')">Inbox (${n.Inbox})</button>`}</div>
     </div>`).join('');
   $('files').innerHTML = s.Files.map(f => `
     <tr>

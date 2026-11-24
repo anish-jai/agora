@@ -350,3 +350,78 @@ func TestIntegrationHandoverThenCrash(t *testing.T) {
 	}
 	r.checkLog()
 }
+
+// TestIntegrationUDPRoom runs a room of three on real UDP sockets: split, reads, edits, an edit request and
+// a release, then the orchestrator dies and a successor takes over with nothing acked lost.
+func TestIntegrationUDPRoom(t *testing.T) {
+	r := newUDPRoom(t, 2)
+	o, p1, p2 := r.ids[0], r.ids[1], r.ids[2]
+	_, roster := r.splitAndWait()
+	theirs, mine := ownedBy(t, roster, p2), ownedBy(t, roster, p1)
+	if got, err := r.nodes[p1].Read(theirs); err != nil || string(got) != seedFiles[theirs] {
+		t.Fatalf("%s reading %s over UDP: got %q, %v", p1, theirs, got, err)
+	}
+	editFile(t, r, p2, theirs, "p2 was here\n")
+	if err := r.nodes[p1].RequestEdit(theirs, "p2", "p1 and p2"); err != nil {
+		t.Fatalf("edit request over UDP: %v", err)
+	}
+	waitCheckpointAcked(t, r, p2)
+	if err := r.nodes[p1].Release(mine); err != nil {
+		t.Fatalf("release over UDP: %v", err)
+	}
+
+	r.kill(o)
+	orch, _ := r.waitOrch(1)
+	// ports are random, so either peer may hold the lowest address
+	if want := min(p1, p2); orch != want {
+		t.Fatalf("successor over UDP: %s, want the lowest address %s", orch, want)
+	}
+	// the released file was the old orchestrator's, so it comes to the successor from its mirror
+	if heir := r.waitHeir(mine, o); heir != orch || r.readFile(orch, mine) != seedFiles[mine] {
+		t.Fatalf("%s at %s with %q after the takeover, want the successor %s", mine, heir, r.readFile(heir, mine), orch)
+	}
+	waitFor(t, 2*time.Second, func() bool {
+		return r.editOnce(p2, theirs, "under the successor\n") == nil
+	}, p2+" editing under the successor")
+	r.checkLog()
+}
+
+// TestIntegrationNoticesAcrossTakeover sends notices before and after the orchestrator dies: each lands
+// in every live inbox once, along with the successor's word that it took over.
+func TestIntegrationNoticesAcrossTakeover(t *testing.T) {
+	net := agoranet.NewNetwork()
+	r := newTestRoom(t, net, 3)
+	r.splitAndWait()
+	net.SetDropPercent(10)
+	net.SetDuplicatePercent(10)
+	if err := r.nodes["p2"].Broadcast("before"); err != nil && err != errTimeout {
+		t.Fatalf("broadcast before: %v", err)
+	}
+	for _, id := range r.ids {
+		r.waitInbox(id, 1)
+	}
+
+	r.kill("o")
+	orch, epoch := r.waitOrch(1)
+	if err := r.nodes["p3"].Broadcast("after"); err != nil && err != errTimeout {
+		t.Fatalf("broadcast after: %v", err)
+	}
+	want := []string{"p3: after", fmt.Sprintf("%s: %s took over as orchestrator at epoch %d", orch, orch, epoch)}
+	for id := range r.nodes {
+		got := r.waitInbox(id, 2)
+		time.Sleep(time.Duration(4*r.params.HeartbeatMillis) * time.Millisecond)
+		got = append(got, r.nodes[id].Inbox()...)
+		var texts []string
+		for _, n := range got {
+			// the old orchestrator dropping out shows up once its quiet period ends, maybe not yet
+			if n.Text != "o dropped out, its files were reassigned" {
+				texts = append(texts, n.From+": "+n.Text)
+			}
+		}
+		slices.Sort(texts)
+		slices.Sort(want)
+		if !slices.Equal(texts, want) {
+			t.Fatalf("%s's inbox after the takeover: got %q, want %q", id, texts, want)
+		}
+	}
+}

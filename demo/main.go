@@ -1,5 +1,6 @@
 // A 3-node Agora room with a one-page dashboard: who owns which file right now, and buttons that
-// edit, read, release and split files and kill, restart and isolate nodes, so failover can be watched live.
+// edit, read, release and split files, send notices, and kill, restart and isolate nodes, so failover can
+// be watched live. With -udp it runs one real node per laptop instead, and the page shows that laptop's view.
 
 package main
 
@@ -15,11 +16,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/cmu440/agora"
 	"github.com/cmu440/agoranet"
+	"github.com/cmu440/agoraudp"
 )
 
 //go:embed index.html
@@ -46,10 +49,12 @@ func demoParams() *agora.Params {
 	return p
 }
 
-// room is the running demo: three nodes on one simulated network, and the event log the page shows.
+// room is the running demo: three nodes on one simulated network, or this laptop's node on a real one,
+// and the event log the page shows.
 type room struct {
 	mu       sync.Mutex
-	net      *agoranet.Network
+	net      *agoranet.Network // nil on a real network, where faults are real too
+	local    string            // on a real network, the one node running here
 	params   *agora.Params
 	policy   *agora.Policy
 	ids      []string
@@ -62,7 +67,8 @@ type room struct {
 	lead     agora.Snapshot
 }
 
-// newRoom starts o, p1 and p2 with the demo files on o, and splits once everyone has joined.
+// newRoom starts o, p1 and p2 with the demo files on o, splits once everyone has joined, and returns
+// once every node holds its files and a lease, so the first click on the page works.
 func newRoom(params *agora.Params) (*room, error) {
 	r := &room{
 		net:    agoranet.NewNetwork(),
@@ -95,7 +101,44 @@ func newRoom(params *agora.Params) (*room, error) {
 	if err := o.Split(); err != nil {
 		return nil, err
 	}
+	version, _ := o.Roster()
+	if !waitUntil(10*time.Second, func() bool {
+		for _, n := range r.nodes {
+			if s := n.Snapshot(); s.Version != version || !s.Leased {
+				return false
+			}
+		}
+		return true
+	}) {
+		return nil, errors.New("the split never settled")
+	}
 	r.log("o split %d files across the room", len(demoFiles))
+	return r, nil
+}
+
+// newUDPRoom runs this laptop's node over UDP at id, the other laptops at peers. The orchestrator starts
+// with the demo files and splits them when its page's Split button is pressed, once everyone has joined.
+func newUDPRoom(params *agora.Params, id string, peers []string, orch bool) (*room, error) {
+	ids := slices.Sorted(slices.Values(append([]string{id}, peers...)))
+	e, err := agoraudp.Listen(id, ids)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "agora-")
+	if err != nil {
+		return nil, err
+	}
+	if orch {
+		for path, data := range demoFiles {
+			if err := os.WriteFile(filepath.Join(dir, path), []byte(data), 0644); err != nil {
+				return nil, err
+			}
+		}
+	}
+	r := &room{params: params, policy: agora.DefaultPolicy(), local: id, ids: ids,
+		nodes: make(map[string]*agora.Node), dirs: map[string]string{id: dir}}
+	r.policy.Shared = []string{"go.mod"}
+	r.nodes[id] = agora.NewNode(id, e, dir, orch, params, r.policy, nil)
 	return r, nil
 }
 
@@ -142,13 +185,14 @@ type state struct {
 	Files   []fileState
 	Events  []string
 	Isolate string
+	Local   string // set on a real network, where only this node can be driven
 }
 
 // nodeState is one node's card.
 type nodeState struct {
 	ID, Role, Status string
 	Lease            float64 // share of a full lease left
-	Epoch            int
+	Epoch, Inbox     int
 }
 
 // fileState is one row of the ownership table.
@@ -167,19 +211,29 @@ func (r *room) state() state {
 	}
 	lead := leadOf(snaps)
 	r.logChanges(snaps, lead)
-	s := state{Epoch: lead.Epoch, Events: slices.Clone(r.events), Isolate: r.isolated}
+	s := state{Epoch: lead.Epoch, Events: slices.Clone(r.events), Isolate: r.isolated, Local: r.local}
 	if lead.IsOrch {
 		s.Lead = lead.ID
+	} else if r.net == nil {
+		// on a real network all we know is who our own node follows
+		s.Lead = lead.Orch
 	}
 	for _, id := range r.ids {
 		snap, up := snaps[id]
-		ns := nodeState{ID: id, Role: "peer", Status: "ok", Epoch: snap.Epoch}
+		ns := nodeState{ID: id, Role: "peer", Status: "ok", Epoch: snap.Epoch, Inbox: snap.Inbox}
 		switch {
+		case !up && r.net == nil:
+			// another laptop: all we know is what our own node thinks of it
+			ns.Status = map[bool]string{true: "remote", false: "away"}[slices.Contains(lead.Members, id)]
+			if lead.Orch == id {
+				ns.Role = "orchestrator"
+			}
 		case !up:
 			ns.Role, ns.Status = "", "dead"
 		case snap.IsOrch:
 			ns.Role = "orchestrator"
-		case lead.IsOrch && lead.Standby == id:
+		}
+		if lead.IsOrch && lead.Standby == id && ns.Status != "dead" {
 			ns.Role = "standby"
 		}
 		switch {
@@ -244,10 +298,13 @@ func (r *room) logChanges(snaps map[string]agora.Snapshot, lead agora.Snapshot) 
 }
 
 // request is one button press on the page.
-type request struct{ Action, As, Path string }
+type request struct{ Action, As, Path, Text string }
 
 // act carries out a button press and returns a line for the event log and, for a read, the file.
 func (r *room) act(q request) (msg, text string) {
+	if r.net == nil && slices.Contains([]string{"kill", "restart", "isolate", "heal"}, q.Action) {
+		return "faults are real on this network: quit a laptop's demo, or close its lid", ""
+	}
 	switch q.Action {
 	case "kill":
 		return r.kill(q.As), ""
@@ -290,6 +347,20 @@ func (r *room) act(q request) (msg, text string) {
 		return outcome(q.As+" released "+q.Path, n.Release(q.Path)), ""
 	case "done":
 		return outcome(q.As+" handed all its files back", n.Done()), ""
+	case "notice":
+		return outcome(fmt.Sprintf("%s told everyone %q", q.As, q.Text), n.Broadcast(q.Text)), ""
+	case "escalate":
+		return outcome(fmt.Sprintf("%s escalated %q", q.As, q.Text), n.Escalate(q.Text)), ""
+	case "inbox":
+		var lines []string
+		for _, note := range n.Inbox() {
+			kind := ""
+			if note.Escalated {
+				kind = " (escalated)"
+			}
+			lines = append(lines, fmt.Sprintf("%s%s: %s", note.From, kind, note.Text))
+		}
+		return "", strings.Join(lines, "\n")
 	}
 	return "unknown action " + q.Action, ""
 }
@@ -396,8 +467,17 @@ func (r *room) handler() http.Handler {
 // main runs the room and serves its page until killed.
 func main() {
 	addr := flag.String("addr", "localhost:8080", "where to serve the page")
+	udp := flag.String("udp", "", "run one node over UDP at this laptop's ip:port instead of the 3-node simulation")
+	peers := flag.String("peers", "", "with -udp: the other laptops' ip:port, comma separated")
+	orch := flag.Bool("orch", false, "with -udp: start as the orchestrator, holding the demo files")
 	flag.Parse()
-	r, err := newRoom(demoParams())
+	var r *room
+	var err error
+	if *udp != "" {
+		r, err = newUDPRoom(demoParams(), *udp, strings.Split(*peers, ","), *orch)
+	} else {
+		r, err = newRoom(demoParams())
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
