@@ -526,3 +526,36 @@ func TestSuccessorGetsMirrorFromStandby(t *testing.T) {
 		t.Fatalf("%s went to %s, want the successor %s", own, heir, orch)
 	}
 }
+
+// TestSplitAfterTakeoverKeepsEveryFile splits again under a successor that never held most files on its
+// disk: every file stays in the roster and lands with its new owner holding the last acked contents.
+func TestSplitAfterTakeoverKeepsEveryFile(t *testing.T) {
+	r := newTestRoom(t, agoranet.NewNetwork(), 2)
+	_, roster := r.splitAndWait()
+	want := make(map[string]string)
+	for path, owner := range roster {
+		want[path] = "edited by " + owner + "\n"
+		editFile(t, r, owner, path, want[path])
+	}
+	waitCheckpointAcked(t, r, "p1")
+	waitCheckpointAcked(t, r, "p2")
+	r.kill("o")
+	orch, _ := r.waitOrch(1)
+	waitFor(t, 5*time.Second, func() bool {
+		return !slices.Contains(r.nodes[orch].Members(), "o")
+	}, "o dropped")
+	r.waitAgreed()
+
+	if err := r.nodes[orch].Split(); err != nil {
+		t.Fatalf("split under %s: %v", orch, err)
+	}
+	roster = r.waitAgreed()
+	if len(roster) != len(seedFiles) {
+		t.Fatalf("roster has %d files after splitting again, want all %d: %v", len(roster), len(seedFiles), roster)
+	}
+	for path, owner := range roster {
+		if got := r.readFile(owner, path); got != want[path] {
+			t.Fatalf("%s at %s after splitting again: got %q, want %q", path, owner, got, want[path])
+		}
+	}
+}

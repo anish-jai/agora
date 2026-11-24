@@ -153,7 +153,8 @@ func (n *Node) onHeartbeat(msg *Message) {
 	}
 }
 
-// split assigns every file under dir to the members and publishes the new roster.
+// split assigns every file to the members and publishes the new roster. Every file means those under dir
+// and those in the roster, a successor never held the files peers owned before it took over.
 func (n *Node) split() error {
 	if !n.isOrch {
 		return errNotOrch
@@ -176,11 +177,23 @@ func (n *Node) split() error {
 	if err != nil {
 		return err
 	}
+	for path := range n.roster {
+		if !slices.Contains(files, path) {
+			files = append(files, path)
+		}
+	}
+	old := n.roster
 	shared := func(f string) bool { return slices.Contains(n.policy.Shared, f) }
 	n.roster = n.policy.Split(slices.DeleteFunc(slices.Clone(files), shared), n.members)
 	for _, f := range files {
 		if shared(f) {
 			n.roster[f] = n.id
+		}
+	}
+	for path, owner := range n.roster {
+		// like reassignment, a file new to us starts from its last acked checkpoint
+		if owner == n.id && old[path] != n.id {
+			n.restore(path)
 		}
 	}
 	if n.cohort == nil {
