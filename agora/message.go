@@ -26,6 +26,7 @@ const (
 	MsgGrant
 	MsgRelease
 	MsgReleaseAck
+	MsgHandover
 )
 
 // Message is the one flat packet type, each MsgType only fills the fields it needs.
@@ -40,7 +41,7 @@ type Message struct {
 	Members     []string
 	Cohort      []string // members at the first split
 	Path        string
-	Owner       string // whose checkpoint a mirror carries
+	Owner       string // whose checkpoint a mirror carries, or who a handover names as successor
 	Data        []byte
 	Files       map[string][]byte // roster handoff and checkpoints carry whole files
 	Old         string            // exact patch: replace Old with New

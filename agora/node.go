@@ -27,6 +27,8 @@ var (
 	errDeclined     = errors.New("edit declined")
 	errRejected     = errors.New("old text missing or review said no")
 	errNotShared    = errors.New("not one of the orchestrator's files")
+	errNotMember    = errors.New("handover target is not in the room's cohort")
+	errHandingOver  = errors.New("handover in progress")
 )
 
 // transport is the slice of a network endpoint the node uses, *agoranet.Endpoint satisfies it.
@@ -66,19 +68,20 @@ type Node struct {
 	policy *Policy
 	wlog   *WriteLog
 
-	inbox      chan *Message
-	rosterReq  chan chan rosterSnap
-	membersReq chan chan []string
-	splitReq   chan chan error
-	readReq    chan readReq
-	editReq    chan editReq
-	cachedReq  chan cachedReq
-	patchReq   chan patchReq
-	releaseReq chan releaseReq
-	peek       chan func() // tests only
-	quit       chan struct{}
-	done       chan struct{}
-	readDone   chan struct{}
+	inbox       chan *Message
+	rosterReq   chan chan rosterSnap
+	membersReq  chan chan []string
+	splitReq    chan chan error
+	readReq     chan readReq
+	editReq     chan editReq
+	cachedReq   chan cachedReq
+	patchReq    chan patchReq
+	releaseReq  chan releaseReq
+	handoverReq chan handoverReq
+	peek        chan func() // tests only
+	quit        chan struct{}
+	done        chan struct{}
+	readDone    chan struct{}
 
 	// owned by mainLoop
 	orch        string    // who we heartbeat to, learned from HELLO
@@ -97,6 +100,9 @@ type Node struct {
 	boots       map[string]int          // orchestrator only: member -> boot of its latest JOIN
 	releases    map[int]*pendingRelease // our releases the orchestrator hasn't acked, by Seq
 	released    map[string]bool         // files we gave up and may no longer edit
+	handing     *handover               // orchestrator only: our planned handover in progress
+	handedTo    string                  // who our orchestrator named as its successor
+	handedEpoch int                     // and for which epoch
 	roster      map[string]string       // path -> owner
 	version     int
 	lastHeard   map[string]time.Time   // orchestrator only
@@ -116,39 +122,40 @@ type Node struct {
 // wlog may be nil, tests pass one shared log.
 func NewNode(id string, t transport, dir string, isOrch bool, params *Params, policy *Policy, wlog *WriteLog) *Node {
 	n := &Node{
-		id:         id,
-		t:          t,
-		dir:        dir,
-		isOrch:     isOrch,
-		params:     params,
-		policy:     policy,
-		wlog:       wlog,
-		inbox:      make(chan *Message),
-		rosterReq:  make(chan chan rosterSnap),
-		membersReq: make(chan chan []string),
-		splitReq:   make(chan chan error),
-		readReq:    make(chan readReq),
-		editReq:    make(chan editReq),
-		cachedReq:  make(chan cachedReq),
-		patchReq:   make(chan patchReq),
-		releaseReq: make(chan releaseReq),
-		releases:   make(map[int]*pendingRelease),
-		released:   make(map[string]bool),
-		peek:       make(chan func()),
-		quit:       make(chan struct{}),
-		done:       make(chan struct{}),
-		readDone:   make(chan struct{}),
-		roster:     make(map[string]string),
-		lastHeard:  make(map[string]time.Time),
-		guards:     make(map[string]*guard),
-		edits:      make(map[string]WriteRecord),
-		hbSent:     make(map[int]time.Time),
-		pending:    make(map[int]*pendingRead),
-		cache:      make(map[string]cachedCopy),
-		patches:    make(map[int]*pendingPatch),
-		applied:    make(map[string]error),
-		boot:       int(time.Now().UnixNano()),
-		boots:      make(map[string]int),
+		id:          id,
+		t:           t,
+		dir:         dir,
+		isOrch:      isOrch,
+		params:      params,
+		policy:      policy,
+		wlog:        wlog,
+		inbox:       make(chan *Message),
+		rosterReq:   make(chan chan rosterSnap),
+		membersReq:  make(chan chan []string),
+		splitReq:    make(chan chan error),
+		readReq:     make(chan readReq),
+		editReq:     make(chan editReq),
+		cachedReq:   make(chan cachedReq),
+		patchReq:    make(chan patchReq),
+		releaseReq:  make(chan releaseReq),
+		handoverReq: make(chan handoverReq),
+		releases:    make(map[int]*pendingRelease),
+		released:    make(map[string]bool),
+		peek:        make(chan func()),
+		quit:        make(chan struct{}),
+		done:        make(chan struct{}),
+		readDone:    make(chan struct{}),
+		roster:      make(map[string]string),
+		lastHeard:   make(map[string]time.Time),
+		guards:      make(map[string]*guard),
+		edits:       make(map[string]WriteRecord),
+		hbSent:      make(map[int]time.Time),
+		pending:     make(map[int]*pendingRead),
+		cache:       make(map[string]cachedCopy),
+		patches:     make(map[int]*pendingPatch),
+		applied:     make(map[string]error),
+		boot:        int(time.Now().UnixNano()),
+		boots:       make(map[string]int),
 		cp: checkpoints{
 			// starting at the boot time keeps a restarted node's checkpoints newer than its old ones
 			nextSeq:  int(time.Now().UnixNano()),
@@ -341,6 +348,8 @@ func (n *Node) mainLoop() {
 			n.startPatch(req)
 		case req := <-n.releaseReq:
 			n.startRelease(req)
+		case req := <-n.handoverReq:
+			n.startHandover(req)
 		case f := <-n.peek:
 			f()
 		}
@@ -388,9 +397,10 @@ func (n *Node) onHeartbeatAck(msg *Message) {
 }
 
 // leased reports whether we may start an edit now: a peer needs a live lease, the orchestrator its majority.
+// An orchestrator handing over has stopped writing so its successor can take its files at once.
 func (n *Node) leased() bool {
 	if n.isOrch {
-		return n.quorate()
+		return n.quorate() && n.handing == nil
 	}
 	return time.Now().Before(n.leaseUntil)
 }
@@ -398,7 +408,7 @@ func (n *Node) leased() bool {
 // fromOrch reports whether only an orchestrator sends this type of message.
 func fromOrch(t MsgType) bool {
 	switch t {
-	case MsgHello, MsgWelcome, MsgRoster, MsgHeartbeatAck, MsgCheckpointAck, MsgMirror, MsgReleaseAck:
+	case MsgHello, MsgWelcome, MsgRoster, MsgHeartbeatAck, MsgCheckpointAck, MsgMirror, MsgReleaseAck, MsgHandover:
 		return true
 	}
 	return false
@@ -410,6 +420,9 @@ func (n *Node) heardOrch(msg *Message) bool {
 		return false
 	}
 	if msg.Epoch > n.epoch {
+		if h := n.handing; h != nil && msg.From == h.target {
+			n.endHandover(nil)
+		}
 		if n.isOrch {
 			n.demote()
 		}
@@ -477,7 +490,7 @@ func (n *Node) handle(msg *Message) {
 	case MsgCheckpointAck:
 		n.onCheckpointAck(msg)
 	case MsgJoin:
-		if n.isOrch {
+		if n.isOrch && n.handing == nil {
 			n.onJoin(msg)
 		}
 	case MsgHeartbeat:
@@ -485,7 +498,7 @@ func (n *Node) handle(msg *Message) {
 			n.onHeartbeat(msg)
 		}
 	case MsgCheckpoint:
-		if n.isOrch {
+		if n.isOrch && n.handing == nil {
 			n.onCheckpoint(msg)
 		}
 	case MsgMirror:
@@ -495,11 +508,13 @@ func (n *Node) handle(msg *Message) {
 			n.onMirrorAck(msg)
 		}
 	case MsgRelease:
-		if n.isOrch {
+		if n.isOrch && n.handing == nil {
 			n.onRelease(msg)
 		}
 	case MsgReleaseAck:
 		n.onReleaseAck(msg)
+	case MsgHandover:
+		n.onHandover(msg)
 	case MsgTakeover:
 		n.onTakeover(msg)
 	case MsgGrant:

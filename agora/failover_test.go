@@ -406,3 +406,93 @@ func TestNoMajorityDegraded(t *testing.T) {
 		t.Fatalf("p1 reading o's file in degraded mode: %v", err)
 	}
 }
+
+// TestPlannedHandover hands the role to p2 while p1 keeps editing: p2 leads the next epoch with the old
+// orchestrator's files, nothing acked is lost, and p1 is never refused an edit.
+func TestPlannedHandover(t *testing.T) {
+	r := newTestRoom(t, agoranet.NewNetwork(), 2)
+	_, roster := r.splitAndWait()
+	own, path := ownedBy(t, roster, "o"), ownedBy(t, roster, "p1")
+	const want = "the orchestrator's last edit\n"
+	editFile(t, r, "o", own, want)
+
+	stop, edited := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(edited)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if err := r.editOnce("p1", path, fmt.Sprintf("edit %d\n", i)); err != nil {
+				t.Errorf("p1 edit %d during the handover: %v", i, err)
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	if err := r.nodes["o"].Handover("p2"); err != nil {
+		t.Fatalf("handover: %v", err)
+	}
+	if orch, epoch := r.waitOrch(1); orch != "p2" || epoch != 1 {
+		t.Fatalf("after the handover: orchestrator %s at epoch %d, want p2 at epoch 1", orch, epoch)
+	}
+	// a lease period under the new orchestrator, so edits only pass if it renews p1's lease
+	time.Sleep(time.Duration(r.params.LeaseMillis) * time.Millisecond)
+	close(stop)
+	<-edited
+
+	version, roster := r.nodes["p2"].Roster()
+	r.waitRoster(version, roster)
+	if roster[own] != "p2" {
+		t.Fatalf("%s owned by %q after the handover, want the new orchestrator p2", own, roster[own])
+	}
+	if got := r.readFile("p2", own); got != want {
+		t.Fatalf("%s at p2: got %q, want %q", own, got, want)
+	}
+	if err := r.wlog.CheckSingleWriter(); err != nil {
+		t.Fatalf("single writer: %v", err)
+	}
+	if err := r.wlog.CheckFenced(); err != nil {
+		t.Fatalf("fenced: %v", err)
+	}
+}
+
+// TestHandoverTwoNodeRoom checks the one way a room of two can change orchestrators.
+func TestHandoverTwoNodeRoom(t *testing.T) {
+	r := newTestRoom(t, agoranet.NewNetwork(), 1)
+	_, roster := r.splitAndWait()
+	own := ownedBy(t, roster, "o")
+	if err := r.nodes["o"].Handover("p1"); err != nil {
+		t.Fatalf("handover: %v", err)
+	}
+	if orch, _ := r.waitOrch(1); orch != "p1" {
+		t.Fatalf("after the handover: orchestrator %s, want p1", orch)
+	}
+	version, roster := r.nodes["p1"].Roster()
+	r.waitRoster(version, roster)
+	if roster[own] != "p1" || r.readFile("p1", own) != seedFiles[own] {
+		t.Fatalf("%s owned by %q with %q, want p1 holding %q", own, roster[own], r.readFile("p1", own), seedFiles[own])
+	}
+}
+
+// TestHandoverToDeadTargetTimesOut hands over to a peer that just died: the orchestrator gives up and carries on.
+func TestHandoverToDeadTargetTimesOut(t *testing.T) {
+	r := newTestRoom(t, agoranet.NewNetwork(), 2)
+	_, roster := r.splitAndWait()
+	own := ownedBy(t, roster, "o")
+	if err := r.nodes["o"].Handover("nobody"); err != errNotMember {
+		t.Fatalf("handover to a stranger: got %v, want errNotMember", err)
+	}
+	r.kill("p2")
+	if err := r.nodes["o"].Handover("p2"); err != errTimeout {
+		t.Fatalf("handover to dead p2: got %v, want errTimeout", err)
+	}
+	if !r.isOrchestrator("o") {
+		t.Fatalf("o gave up the role after a failed handover")
+	}
+	if err := r.editOnce("o", own, "still the orchestrator\n"); err != nil {
+		t.Fatalf("o editing after the failed handover: %v", err)
+	}
+}

@@ -34,8 +34,12 @@ type logEntry struct {
 }
 
 // standby returns the member that mirrors the orchestrator: the lowest id that isn't the orchestrator, "" if none.
-// The orchestrator we replaced is skipped, it is most likely dead.
+// The orchestrator we replaced is skipped, it is most likely dead. During a handover the target mirrors,
+// so it holds everything by the time it takes over.
 func (n *Node) standby() string {
+	if n.handing != nil {
+		return n.handing.target
+	}
 	var sb string
 	for _, m := range n.members {
 		if m != n.orch && m != n.prevOrch && (sb == "" || m < sb) {

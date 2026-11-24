@@ -19,6 +19,10 @@ func (n *Node) orchTick() {
 		return
 	}
 	n.t.Broadcast(n.wire(&Message{Type: MsgHello}))
+	if n.handing != nil {
+		n.stepHandover()
+		return
+	}
 	n.reapDead()
 	n.mirrorPending()
 }
@@ -40,6 +44,7 @@ func (n *Node) quorate() bool {
 
 // demote turns us back into a peer with no lease and no orchestrator, free to follow or elect the next one.
 func (n *Node) demote() {
+	n.endHandover(errTimeout)
 	n.isOrch, n.orch, n.prevOrch, n.cp.standby = false, "", "", ""
 	n.orchHeard, n.leaseUntil = time.Time{}, time.Time{}
 	clear(n.lastHeard)
@@ -152,6 +157,9 @@ func (n *Node) onHeartbeat(msg *Message) {
 func (n *Node) split() error {
 	if !n.isOrch {
 		return errNotOrch
+	}
+	if n.handing != nil {
+		return errHandingOver
 	}
 	var files []string
 	err := filepath.WalkDir(n.dir, func(path string, d fs.DirEntry, err error) error {

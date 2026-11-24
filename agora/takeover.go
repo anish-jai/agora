@@ -13,6 +13,7 @@ import (
 type claim struct {
 	epoch  int
 	grants map[string]bool
+	handed bool // the orchestrator asked us to take over, so no one waits for it to go silent
 	// the newest roster a grantor reported, nil while ours is the newest
 	rosterEpoch, version int
 	roster               map[string]string
@@ -47,21 +48,26 @@ func (n *Node) turnDelay() time.Duration {
 
 // watchOrch runs on a peer's tick: once the orchestrator is silent it claims the next epoch when its turn comes.
 func (n *Node) watchOrch() {
-	if !n.electable() || !n.orchSilent() {
-		n.claim = nil
-		return
-	}
-	if n.claim != nil {
-		// a claim or its grants may have been lost
-		n.sendClaim()
+	silent := n.orchSilent() && n.electable()
+	if c := n.claim; c != nil {
+		if !silent && !c.handed {
+			n.claim = nil
+		} else {
+			// a claim or its grants may have been lost
+			n.sendClaim()
+		}
 	}
 	dead := time.Duration(n.params.DeadMillis) * time.Millisecond
-	if time.Now().Before(n.nextClaim) || time.Since(n.orchHeard) < dead+n.turnDelay() {
+	if !silent || time.Now().Before(n.nextClaim) || time.Since(n.orchHeard) < dead+n.turnDelay() {
 		return
 	}
-	epoch := max(n.epoch, n.granted) + 1
+	n.startClaim(max(n.epoch, n.granted)+1, false)
+}
+
+// startClaim claims epoch for ourselves, granting it to ourselves first.
+func (n *Node) startClaim(epoch int, handed bool) {
 	n.granted, n.grantedTo = epoch, n.id
-	n.claim = &claim{epoch: epoch, grants: map[string]bool{n.id: true}, rosterEpoch: n.rosterEpoch, version: n.version}
+	n.claim = &claim{epoch: epoch, grants: map[string]bool{n.id: true}, handed: handed, rosterEpoch: n.rosterEpoch, version: n.version}
 	n.holdClaims()
 	n.sendClaim()
 }
@@ -80,10 +86,16 @@ func (n *Node) sendClaim() {
 	}
 }
 
-// onTakeover grants a claim for a newer epoch, once per epoch and only if we lost the orchestrator too.
-// The last rule keeps one badly connected peer from deposing a healthy orchestrator.
+// onTakeover grants a claim for a newer epoch, once per epoch and only if we lost the orchestrator too
+// or it named the claimer as its successor. That rule keeps one badly connected peer from deposing a
+// healthy orchestrator. An orchestrator votes only for the member it is handing over to.
 func (n *Node) onTakeover(msg *Message) {
-	if n.isOrch || !n.electable() || !n.orchSilent() || msg.Seq <= n.epoch {
+	vote := n.orchSilent() && n.electable() || msg.From == n.handedTo && msg.Seq == n.handedEpoch
+	if n.isOrch {
+		h := n.handing
+		vote = h != nil && h.asked && msg.From == h.target && msg.Seq == h.epoch
+	}
+	if !vote || msg.Seq <= n.epoch {
 		return
 	}
 	if msg.Seq > n.granted {
@@ -124,6 +136,7 @@ func (n *Node) onGrant(msg *Message) {
 // becomeOrch makes us the orchestrator of epoch: it adopts the newest roster the grantors reported,
 // keeps the checkpoints it mirrored as standby, and announces itself.
 func (n *Node) becomeOrch(epoch int) {
+	handed := n.claim != nil && n.claim.handed
 	if c := n.claim; c != nil && c.roster != nil {
 		n.version, n.roster, n.members = c.version, c.roster, c.members
 		if !slices.Contains(n.members, n.id) {
@@ -146,6 +159,17 @@ func (n *Node) becomeOrch(epoch int) {
 	quiet := time.Now().Add(time.Duration(max(0, p.LeaseMillis+p.HeartbeatMillis-p.ReassignMillis)) * time.Millisecond)
 	for _, m := range n.members {
 		n.lastHeard[m] = quiet
+	}
+	if handed {
+		// the old orchestrator stopped writing before it asked us, so its files are ours without the wait
+		for path, owner := range n.roster {
+			if owner == n.prevOrch {
+				n.roster[path] = n.id
+				n.restore(path)
+			}
+		}
+		n.prevOrch = ""
+		n.syncGuards()
 	}
 	n.t.Broadcast(n.wire(&Message{Type: MsgHello}))
 	n.publish()
