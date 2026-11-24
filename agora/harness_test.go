@@ -195,14 +195,22 @@ func (r *testRoom) waitOrch(atLeast int) (string, int) {
 
 // editOnce runs one BeginEdit, write, EndEdit cycle on id's copy of path.
 func (r *testRoom) editOnce(id, path, data string) error {
-	n := r.nodes[id]
-	if err := n.BeginEdit(path); err != nil {
-		return err
+	return r.editor(id)(path, data)
+}
+
+// editor returns id's editOnce bound to its node and dir now, for a goroutine that edits while the test
+// kills or restarts other nodes.
+func (r *testRoom) editor(id string) func(path, data string) error {
+	n, dir := r.nodes[id], r.dirs[id]
+	return func(path, data string) error {
+		if err := n.BeginEdit(path); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(path)), []byte(data), 0644); err != nil {
+			r.t.Errorf("%s write %s: %v", id, path, err)
+		}
+		return n.EndEdit(path)
 	}
-	if err := os.WriteFile(filepath.Join(r.dirs[id], filepath.FromSlash(path)), []byte(data), 0644); err != nil {
-		r.t.Errorf("%s write %s: %v", id, path, err)
-	}
-	return n.EndEdit(path)
 }
 
 // readFile returns path from id's dir, or "" if it is missing.
