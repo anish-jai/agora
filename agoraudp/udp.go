@@ -24,6 +24,7 @@ type Endpoint struct {
 	mu      sync.Mutex
 	addrs   map[string]*net.UDPAddr // resolved ids, so Send skips the lookup after the first time
 	dropped atomic.Int64
+	sent    atomic.Int64
 }
 
 // Listen opens a socket on addr, an "ip:port" the other laptops can reach, port 0 picking a free one.
@@ -58,7 +59,13 @@ func (e *Endpoint) Send(to string, data []byte) {
 		return
 	}
 	// a failed write is one more lost packet, the protocol resends what matters
+	e.sent.Add(int64(len(data)))
 	e.conn.WriteToUDP(data, addr)
+}
+
+// BytesSent returns how many bytes this endpoint has sent, counting each broadcast copy, lost or not.
+func (e *Endpoint) BytesSent() int64 {
+	return e.sent.Load()
 }
 
 // resolve turns a node id into its address, nil if it isn't one.
