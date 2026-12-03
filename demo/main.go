@@ -1,6 +1,7 @@
 // A 3-node Agora room with a one-page dashboard: who owns which file right now, and buttons that
 // edit, read, release and split files, send notices, and kill, restart and isolate nodes, so failover can
 // be watched live. With -udp it runs one real node per laptop instead, and the page shows that laptop's view.
+// With -watch it runs no node at all and shows a room of agent nodes through their APIs, see watch.go.
 
 package main
 
@@ -470,7 +471,12 @@ func main() {
 	udp := flag.String("udp", "", "run one node over UDP at this laptop's ip:port instead of the 3-node simulation")
 	peers := flag.String("peers", "", "with -udp: the other laptops' ip:port, comma separated")
 	orch := flag.Bool("orch", false, "with -udp: start as the orchestrator, holding the demo files")
+	watch := flag.String("watch", "", "watch agent nodes instead of running any: their APIs as name=url, comma separated")
 	flag.Parse()
+	if *watch != "" {
+		log.Printf("Agora agents page on http://%s", *addr)
+		log.Fatal(http.ListenAndServe(*addr, newWatcher(*watch).handler()))
+	}
 	var r *room
 	var err error
 	if *udp != "" {

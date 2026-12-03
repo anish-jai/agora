@@ -81,20 +81,26 @@ func serve(argv []string) error {
 	if *split > 0 && !*orch {
 		return errors.New("-split needs -orch")
 	}
-	if *dir != "" {
-		if *dir, err = filepath.Abs(*dir); err != nil {
+	// the policy reads the plan from the dir, so it has to exist before the node starts
+	if *dir == "" {
+		if *dir, err = os.MkdirTemp("", "agora-"); err != nil {
 			return err
 		}
-		if err := os.MkdirAll(*dir, 0755); err != nil {
-			return err
-		}
+		defer os.RemoveAll(*dir)
+	}
+	if *dir, err = filepath.Abs(*dir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(*dir, 0755); err != nil {
+		return err
 	}
 	// listen first so a taken port fails before the node joins the room
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
 	}
-	r, err := agorarun.Start(agorarun.Config{Addr: self[0], Room: room, Dir: *dir, Orch: *orch, Params: params})
+	r, err := agorarun.Start(agorarun.Config{Addr: self[0], Room: room, Dir: *dir, Orch: *orch, Params: params,
+		Policy: roomPolicy(self[0], *dir, room)})
 	if err != nil {
 		ln.Close()
 		return err
@@ -110,7 +116,7 @@ func serve(argv []string) error {
 			log.Printf("split the files across %d nodes, roster version %d", *split, version)
 		}()
 	}
-	srv := &http.Server{Handler: newAPI(r.Node, self[0], r.Dir)}
+	srv := &http.Server{Handler: newAPI(r.Node, self[0], r.Dir, room)}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {

@@ -1,0 +1,5 @@
+{
+  "permissions": {
+    "allow": ["Bash(agora:*)", "Bash(go:*)", "Bash(sleep:*)", "Bash(ls:*)", "Bash(cat:*)", "Read", "Edit", "Write"]
+  }
+}

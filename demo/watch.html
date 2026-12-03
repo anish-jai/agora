@@ -1,0 +1,140 @@
+<!doctype html>
+<!-- The Agora agents page: one card per coding agent with the files it owns right now, what it is editing,
+     and a log of what changed. It only watches, polling the watch-mode server twice a second. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agora Agents</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --card: #ffffff; --ink: #1c1c1a; --muted: #6b6b66; --line: #e2e1dc; --bad: #c2410c; --ok: #15803d;
+    --a0: #2563eb; --a1: #15803d; --a2: #c2410c; --a3: #7c3aed; --a4: #6b6b66;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615; --card: #20201e; --ink: #ecebe6; --muted: #9b9a93; --line: #34332f; --bad: #fb923c; --ok: #4ade80;
+      --a0: #60a5fa; --a1: #4ade80; --a2: #fb923c; --a3: #a78bfa; --a4: #9b9a93;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 16px; background: var(--bg); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, sans-serif; }
+  main { max-width: 1120px; margin: 0 auto; display: grid; gap: 16px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; }
+  .sub { color: var(--muted); margin-right: auto; }
+  .live { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .live i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); margin-right: 6px; }
+  .live.on i { background: var(--ok); animation: beat 1s ease-in-out infinite; }
+  @keyframes beat { 50% { opacity: .25; } }
+  .agents { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+  .agent { background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--c); border-radius: 10px;
+           padding: 12px; display: grid; gap: 8px; align-content: start; }
+  .agent.down { opacity: .5; }
+  .top { display: flex; align-items: baseline; gap: 8px; }
+  .top b { color: var(--c); font-size: 17px; }
+  .role { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .status { margin-left: auto; font-size: 12px; color: var(--muted); }
+  .status.warn { color: var(--bad); font-weight: 600; }
+  .addr { font: 11px ui-monospace, monospace; color: var(--muted); }
+  .bar { height: 5px; background: var(--line); border-radius: 3px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--c); }
+  .doing { min-height: 20px; }
+  .doing.busy { color: var(--c); font-weight: 600; }
+  .files { display: flex; flex-wrap: wrap; gap: 5px; min-height: 26px; }
+  .file { font: 12px ui-monospace, monospace; padding: 2px 7px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); }
+  .file.moved { border-color: var(--c); box-shadow: 0 0 0 1px var(--c); }
+  .file.editing { background: var(--c); border-color: var(--c); color: var(--card); }
+  .foot { font-size: 12px; color: var(--muted); }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  ol { margin: 0; padding: 0; list-style: none; font: 12px/1.7 ui-monospace, monospace; max-height: 260px; overflow-y: auto; }
+  .key { font-size: 12px; color: var(--muted); }
+  .key .file { margin: 0 2px 0 8px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Agora agents</h1>
+    <span id="sub" class="sub"></span>
+    <span id="live" class="live"><i></i><span id="liveText">connecting</span></span>
+  </header>
+  <div id="agents" class="agents"></div>
+  <div class="key">Each file sits with the one agent allowed to write it.
+    <span class="file editing" style="--c:var(--muted)">🔒 file</span> being edited, reads wait
+    <span class="file moved" style="--c:var(--muted)">file</span> just changed hands
+    <span class="file">file ·</span> shared, patched through the orchestrator
+  </div>
+  <section><h2>What happened</h2><ol id="events"></ol></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const owners = {}, movedAt = {};
+let loaded = false;
+
+// set swaps an element's HTML only when it changed, so nothing flickers between polls
+function set(el, html) { if (el.html !== html) el.innerHTML = el.html = html; }
+
+function doing(a, files, split) {
+  if (a.Status === 'down') return ['', a.Silent ? `not answering for ${Math.round(a.Silent)}s` : 'not answering'];
+  if (a.Editing && a.Editing.length) return ['busy', `editing ${a.Editing.join(', ')}`];
+  if (!split) return ['', a.Role === 'orchestrator' ? 'planning, no split yet' : 'waiting for the split'];
+  return ['', files.length ? `holding ${files.length} file${files.length > 1 ? 's' : ''}` : 'no files'];
+}
+
+function chip(f, now) {
+  const cls = f.Editing ? 'editing' : now - (movedAt[f.Path] || 0) < 4000 ? 'moved' : '';
+  return `<span class="file ${cls}">${f.Editing ? '🔒 ' : ''}${esc(f.Path)}${f.Shared ? ' ·' : ''}</span>`;
+}
+
+function render(s) {
+  const now = Date.now();
+  s.Files = s.Files || [];
+  for (const f of s.Files) {
+    if (loaded && owners[f.Path] !== f.Owner) movedAt[f.Path] = now;
+    owners[f.Path] = f.Owner;
+  }
+  loaded = true;
+  set($('sub'), s.Lead ? `orchestrator ${esc(s.Lead)} · epoch ${s.Epoch} · roster v${s.Version}` : 'no orchestrator: edits are paused');
+  // files of a node nobody watches get a card of their own
+  const names = s.Agents.map(a => a.Name);
+  const cards = s.Agents.slice();
+  if (s.Files.some(f => !names.includes(f.Owner))) cards.push({ Name: 'other nodes', Role: '', Status: 'not watched', Lease: 0 });
+  set($('agents'), cards.map((a, i) => {
+    const files = s.Files.filter(f => a.ID !== undefined ? f.Owner === a.Name : !names.includes(f.Owner));
+    const [busy, text] = a.ID !== undefined ? doing(a, files, s.Files.length > 0) : ['', `holding ${files.length}`];
+    return `
+    <div class="agent ${a.Status === 'down' ? 'down' : ''}" style="--c:var(--a${Math.min(i, 4)})">
+      <div class="top"><b>${esc(a.Name)}</b><span class="role">${esc(a.Role)}</span>
+        <span class="status ${a.Status === 'ok' ? '' : 'warn'}">${esc(a.Status)}</span></div>
+      <div class="addr">${esc(a.ID || '')}&nbsp;</div>
+      <div class="bar" title="lease left"><i style="width:${Math.round(a.Lease * 100)}%"></i></div>
+      <div class="doing ${busy}">${esc(text)}</div>
+      <div class="files">${files.map(f => chip(f, now)).join('')}</div>
+      <div class="foot">${a.Inbox ? `✉ ${a.Inbox} unread notice${a.Inbox > 1 ? 's' : ''}` : '&nbsp;'}</div>
+    </div>`;
+  }).join(''));
+  set($('events'), s.Events.slice().reverse().map(e => `<li>${esc(e)}</li>`).join(''));
+}
+
+async function poll() {
+  let s;
+  try {
+    s = await (await fetch('/api/watch')).json();
+  } catch (e) {
+    $('live').className = 'live';
+    $('liveText').textContent = 'watch server not reachable';
+    return;
+  }
+  $('live').className = 'live on';
+  $('liveText').textContent = 'live, polling every 0.5 s';
+  render(s);
+}
+poll();
+setInterval(poll, 500);
+</script>
+</body>
+</html>

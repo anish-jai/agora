@@ -49,7 +49,7 @@ func TestIntegrationAgentAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer r.Close()
-		srv := httptest.NewServer(newAPI(r.Node, addr, r.Dir))
+		srv := httptest.NewServer(newAPI(r.Node, addr, r.Dir, room))
 		defer srv.Close()
 		nodes, apis = append(nodes, r), append(apis, srv.URL)
 	}
