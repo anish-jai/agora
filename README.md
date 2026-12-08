@@ -42,6 +42,63 @@ is deduplicated when it arrives, so a bad network only slows things down.
 
 ![After the orchestrator crashes, p1 wins the vote and leads epoch 1](docs/images/dashboard-takeover.jpg)
 
+## Design challenges
+
+The hard part of Agora wasn't the happy path. It was deciding what should happen when things break, and
+every answer came with a tradeoff.
+
+**A node that's cut off but still running.** This is the scariest case: the room thinks a node is dead and
+gives its files to someone else, but the node is actually alive on the other side of a bad network and
+keeps writing. Now two machines are writing one file. We fixed it with leases. A node can only write while
+its lease is valid, and the lease is counted from when it *sent* its last heartbeat, so it always runs out
+on the node before the orchestrator thinks it has. The orchestrator then waits longer than a full lease
+before moving anything. *Tradeoff:* failover is never instant. At the real timers, it takes about 6 seconds
+before a dead node's files move.
+
+**The orchestrator is a single point of failure.** If one node runs the room, losing it can't stop the room.
+We added elections: when the orchestrator goes quiet, the other nodes vote, a majority picks the next one,
+and every message carries an **epoch** number so anything from the old orchestrator is ignored. Two details
+mattered a lot. A node only votes once per epoch, so there can never be two winners. And a node only votes
+if it *also* can't hear the orchestrator, so one node with a flaky connection can't overthrow a healthy
+orchestrator. *Tradeoff:* you need at least 3 nodes to survive a crash, since 2 can never form a majority.
+
+**Not losing work when something crashes.** The new owner of a dead node's files has to start from
+somewhere. Every edit is sent to the orchestrator, which copies it to a **standby** node *before* saying
+"got it", so anything acknowledged exists on two machines, and the standby is also the obvious next
+orchestrator. *Tradeoff:* only one backup. Losing the orchestrator and the standby at the same moment can
+lose the orchestrator's own files.
+
+**Splitting in half.** If the network splits a room down the middle, both halves might try to keep going.
+We chose safety over availability: only a side with a majority can keep writing, and a side without one
+stops edits until it reconnects (reads still work). In a 4-node room split 2 and 2, that means everyone
+stops, which looks broken but is exactly right.
+
+**Locking files instead of merging them.** Tools like Google Docs merge everyone's changes automatically,
+and git merges at the end. Both are great for text, but code can merge cleanly and still be wrong, like two
+agents changing the same function in incompatible ways. So Agora gives every file one owner, and anyone
+else sends the owner a small find-and-replace patch. If the text it targets has changed, the patch is
+declined and the sender re-reads and tries again. *Tradeoff:* less parallelism inside a single file.
+
+**UDP over TCP.** We send every message as one UDP packet and handle loss ourselves: every request has a
+sequence number, gets resent each heartbeat until it's answered, and is deduplicated on arrival, so a
+patch is applied exactly once even if packets are lost or duplicated. No connections to set up or break
+when a laptop sleeps, and the network behaves exactly like the fake one our tests run on. *Tradeoff:* one
+message must fit in 60 KB, so this is built for normal-sized source files.
+
+**Finding each other on campus Wi-Fi.** Our first idea was to have nodes broadcast "anyone here?", but
+campus networks block that, and often block laptop-to-laptop traffic altogether. Every node is now given
+the room's addresses up front, and in practice we use a phone hotspot.
+
+**No locks inside a node.** A node juggles requests from its agent, messages from other nodes and timers
+all at once. Instead of locks, each node runs one loop that handles everything in order, and a small helper
+per file serves reads, holding them while an edit is in progress so nobody ever sees a half-written file.
+That made whole classes of bugs impossible, and it's why the tests can poke at a node's state safely.
+
+**Who should own what.** We first split files round robin, which works but is meaningless: an agent
+building the frontend might end up owning the database code. Now the lead agent writes a `PLAN.md` that
+assigns files by task, and the orchestrator follows it. The plan is itself a file in the room, so it's
+backed up and survives the lead crashing.
+
 ## Try it on one laptop
 
 You need Go 1.27. Clone the repo and run everything from its root.
