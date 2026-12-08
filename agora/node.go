@@ -10,7 +10,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/cmu440/agoranet"
+	"github.com/anish-jai/agora/agoranet"
 )
 
 // Package-level errors for calls the node cannot serve.

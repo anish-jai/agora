@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agora"
+	"github.com/anish-jai/agora/agora"
 )
 
 // browser drives a running room through the HTTP handlers the page uses.

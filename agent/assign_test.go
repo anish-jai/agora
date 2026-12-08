@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agora"
-	"github.com/cmu440/agorarun"
+	"github.com/anish-jai/agora/agora"
+	"github.com/anish-jai/agora/agorarun"
 )
 
 // TestPlanSplit checks PLAN.md's block picks owners by folder and glob, the first line wins, the plan and

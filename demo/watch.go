@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cmu440/agora"
+	"github.com/anish-jai/agora/agora"
 )
 
 //go:embed watch.html

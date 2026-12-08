@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agoranet"
+	"github.com/anish-jai/agora/agoranet"
 )
 
 // killAndReap crashes id, takes it out of the room and waits until the orchestrator drops it.

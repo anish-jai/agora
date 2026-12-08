@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agorarun"
+	"github.com/anish-jai/agora/agorarun"
 )
 
 // TestIntegrationTwoLaptops runs a 6-node room as two processes' halves on localhost, one driving

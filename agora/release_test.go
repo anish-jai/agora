@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agoranet"
+	"github.com/anish-jai/agora/agoranet"
 )
 
 // TestReleaseHandsFileBack releases an edited file and checks the orchestrator owns its final contents.

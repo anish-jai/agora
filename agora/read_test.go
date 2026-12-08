@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agoranet"
+	"github.com/anish-jai/agora/agoranet"
 )
 
 // version returns edit i's file contents, big enough that a torn write would be easy to catch.

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agoranet"
+	"github.com/anish-jai/agora/agoranet"
 )
 
 // TestEditExactlyOnceLossy has three peers send distinct edits to one owner through drops, duplicates and delay.

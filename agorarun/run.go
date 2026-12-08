@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cmu440/agora"
-	"github.com/cmu440/agoraudp"
+	"github.com/anish-jai/agora/agora"
+	"github.com/anish-jai/agora/agoraudp"
 )
 
 // Config is one node: where it listens, the room around it and the files it serves.

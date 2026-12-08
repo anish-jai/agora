@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agoranet"
+	"github.com/anish-jai/agora/agoranet"
 )
 
 // waitInbox waits until id has want notices waiting, then takes them.

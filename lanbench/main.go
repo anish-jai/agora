@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cmu440/agora"
-	"github.com/cmu440/agorarun"
+	"github.com/anish-jai/agora/agora"
+	"github.com/anish-jai/agora/agorarun"
 )
 
 // config is one laptop's run: the room, its share of it and what to measure.

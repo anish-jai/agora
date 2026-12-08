@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agora"
+	"github.com/anish-jai/agora/agora"
 )
 
 // TestWatchFollowsAgentNodes points the watcher at three fake agent APIs and checks the page's view:

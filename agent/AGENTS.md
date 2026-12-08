@@ -57,7 +57,7 @@ A_IP B_IP` and `room/room.sh b A_IP B_IP` split them across two. It sets up each
 `~/room` (its role in `CLAUDE.md`, these rules, the lead's `BRIEF.md`), starts the nodes and the agents
 page, and prints the command that starts each agent. By hand:
 
-Build once, from `src/github.com/cmu440`: `go build -o ~/bin/agora ./agent` (any dir on PATH). Every
+Build once, from the repo root: `go build -o ~/bin/agora ./agent` (any dir on PATH). Every
 laptop uses the same `-room` (and timer flags if any), its own LAN IP in `-addr`, one API port per
 node. Allow incoming UDP when macOS asks. On one laptop, use 127.0.0.1 and four ports instead.
 

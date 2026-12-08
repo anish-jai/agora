@@ -25,8 +25,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cmu440/agora"
-	"github.com/cmu440/agorarun"
+	"github.com/anish-jai/agora/agora"
+	"github.com/anish-jai/agora/agorarun"
 )
 
 // planFile is the plan's name in the orchestrator's dir.

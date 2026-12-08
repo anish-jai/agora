@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agoranet"
+	"github.com/anish-jai/agora/agoranet"
 )
 
 // checkJoinAndSplit splits a joined room and checks agreement on the roster, members and file contents.

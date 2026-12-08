@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agoranet"
+	"github.com/anish-jai/agora/agoranet"
 )
 
 // waitHeir waits until path has left its old owner and the new one knows it, and returns the new owner.

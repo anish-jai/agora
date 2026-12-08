@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agoranet"
-	"github.com/cmu440/agoraudp"
+	"github.com/anish-jai/agora/agoranet"
+	"github.com/anish-jai/agora/agoraudp"
 )
 
 // seedFiles start out in the orchestrator's dir only, the nested one checks subdirectories survive the split.

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agoranet"
+	"github.com/anish-jai/agora/agoranet"
 )
 
 // TestPartitionedOwnerFenced cuts p2 off while it keeps editing, then lets the file's new owner edit it.

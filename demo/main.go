@@ -21,9 +21,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cmu440/agora"
-	"github.com/cmu440/agoranet"
-	"github.com/cmu440/agoraudp"
+	"github.com/anish-jai/agora/agora"
+	"github.com/anish-jai/agora/agoranet"
+	"github.com/anish-jai/agora/agoraudp"
 )
 
 //go:embed index.html

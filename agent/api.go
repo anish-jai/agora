@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cmu440/agora"
-	"github.com/cmu440/agorarun"
+	"github.com/anish-jai/agora/agora"
+	"github.com/anish-jai/agora/agorarun"
 )
 
 // conflicts are the error texts that mean the room said no for now, not that something broke.

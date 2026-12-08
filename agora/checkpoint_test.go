@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agoranet"
+	"github.com/anish-jai/agora/agoranet"
 )
 
 // editFile rewrites path on id's disk inside an edit window, the way an app would.

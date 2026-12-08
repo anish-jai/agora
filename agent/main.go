@@ -24,7 +24,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cmu440/agorarun"
+	"github.com/anish-jai/agora/agorarun"
 )
 
 // usage lists the subcommands.

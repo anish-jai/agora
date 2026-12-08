@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agora"
-	"github.com/cmu440/agorarun"
+	"github.com/anish-jai/agora/agora"
+	"github.com/anish-jai/agora/agorarun"
 )
 
 // call sends one request to an API and returns the status and body; a non-nil v goes as JSON.

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cmu440/agoranet"
+	"github.com/anish-jai/agora/agoranet"
 )
 
 // reportLatency adds the median and p99 of samples to the benchmark's results.

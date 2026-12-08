@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/cmu440/agoranet"
+	"github.com/anish-jai/agora/agoranet"
 )
 
 // TestSnapshotAgreesAfterFailover kills the orchestrator and checks every survivor's snapshot tells the same story.
