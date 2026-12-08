@@ -29,6 +29,7 @@ type agent struct {
 	heard         time.Time      // its last answer
 	full          time.Duration  // the longest lease seen, the lease bar's 100%
 	seen          int            // the last of its actions logged
+	beat          time.Time      // when its lease was last seen renewed, a heartbeat got through
 }
 
 // status is what an agent node's /status returns: its snapshot and the agent's last few actions.
@@ -63,6 +64,7 @@ type watchState struct {
 type agentState struct {
 	Name, ID, Role, Status string
 	Lease, Silent          float64 // share of a full lease left, and seconds since it last answered
+	Beat                   float64 // seconds since its last heartbeat got through, -1 before the first
 	Inbox                  int
 	Editing                []string
 }
@@ -148,6 +150,10 @@ func (w *watcher) state() watchState {
 			continue
 		}
 		a.id, a.heard, a.full = s.ID, time.Now(), max(a.full, s.LeaseLeft)
+		// a lease only grows when the orchestrator renews it, answering this node's heartbeat
+		if s.LeaseLeft > was.LeaseLeft && was.ID != "" {
+			a.beat = time.Now()
+		}
 		live[s.ID] = s
 		for _, path := range s.Editing {
 			if !slices.Contains(was.Editing, path) {
@@ -176,6 +182,16 @@ func (w *watcher) state() watchState {
 		w.log("a notice reached %s", strings.Join(noticed, ", "))
 	}
 	lead := leadOf(live)
+	// the orchestrator's own heartbeats show as the renewals it hands out
+	for _, a := range w.agents {
+		if a.up && a.snap.IsOrch {
+			for _, b := range w.agents {
+				if b.beat.After(a.beat) {
+					a.beat = b.beat
+				}
+			}
+		}
+	}
 	switch {
 	case lead.IsOrch && (!w.lead.IsOrch || lead.ID != w.lead.ID || lead.Epoch != w.lead.Epoch):
 		w.log("%s leads the room at epoch %d", w.name(lead.ID), lead.Epoch)
@@ -201,7 +217,10 @@ func (w *watcher) state() watchState {
 		st.Lead = w.name(lead.ID)
 	}
 	for _, a := range w.agents {
-		as := agentState{Name: a.name, ID: a.id, Role: "peer", Status: "ok", Inbox: a.snap.Inbox, Editing: a.snap.Editing}
+		as := agentState{Name: a.name, ID: a.id, Role: "peer", Status: "ok", Inbox: a.snap.Inbox, Editing: a.snap.Editing, Beat: -1}
+		if a.up && !a.beat.IsZero() {
+			as.Beat = time.Since(a.beat).Seconds()
+		}
 		switch {
 		case !a.up:
 			as.Role, as.Status = "", "down"

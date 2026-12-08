@@ -39,6 +39,10 @@
   .status { margin-left: auto; font-size: 12px; color: var(--muted); }
   .status.warn { color: var(--bad); font-weight: 600; }
   .addr { font: 11px ui-monospace, monospace; color: var(--muted); }
+  .beat { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+  .beat i { width: 8px; height: 8px; border-radius: 50%; background: var(--line); transition: background .4s, box-shadow .4s; }
+  .beat.on i { background: var(--c); box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 30%, transparent); transition: none; }
+  .beat.late { color: var(--bad); }
   .bar { height: 5px; background: var(--line); border-radius: 3px; overflow: hidden; }
   .bar i { display: block; height: 100%; background: var(--c); }
   .doing { min-height: 20px; }
@@ -111,6 +115,8 @@ function render(s) {
       <div class="top"><b>${esc(a.Name)}</b><span class="role">${esc(a.Role)}</span>
         <span class="status ${a.Status === 'ok' ? '' : 'warn'}">${esc(a.Status)}</span></div>
       <div class="addr">${esc(a.ID || '')}&nbsp;</div>
+      <div class="beat ${a.Beat >= 0 && a.Beat < 0.6 ? 'on' : ''} ${a.Beat > 2.5 ? 'late' : ''}" title="each flash is a heartbeat the orchestrator answered">
+        <i></i>${a.ID === undefined ? '&nbsp;' : a.Beat < 0 ? 'no heartbeat yet' : `heartbeat ${a.Beat.toFixed(1)}s ago`}</div>
       <div class="bar" title="lease left"><i style="width:${Math.round(a.Lease * 100)}%"></i></div>
       <div class="doing ${busy}">${esc(text)}</div>
       <div class="files">${files.map(f => chip(f, now)).join('')}</div>

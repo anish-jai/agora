@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cmu440/agora"
 )
@@ -49,6 +50,13 @@ func TestWatchFollowsAgentNodes(t *testing.T) {
 	want := []fileState{{"handlers.go", "api", false, false}, {"main.go", "lead", true, false}, {"store.go", "storage", false, true}}
 	if !slices.Equal(s.Files, want) {
 		t.Fatalf("files %+v, want %+v", s.Files, want)
+	}
+	// a renewed lease is a heartbeat getting through, and the orchestrator flashes with it
+	mu.Lock()
+	snaps["n2"].LeaseLeft = time.Second
+	mu.Unlock()
+	if s = w.state(); s.Agents[2].Beat < 0 || s.Agents[0].Beat < 0 || s.Agents[1].Beat >= 0 {
+		t.Fatalf("heartbeats: %+v", s.Agents)
 	}
 	// storage finishes its edit, then dies and its file goes back to the lead
 	mu.Lock()
