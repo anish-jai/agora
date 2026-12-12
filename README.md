@@ -4,8 +4,6 @@ Agora lets a few people, or a few AI coding agents, work on the same project at 
 stepping on each other. Every file has exactly one owner at a time, ownership moves when someone crashes
 or leaves, and nobody ever has to untangle a merge conflict afterwards.
 
-I built this with [Shishir Dommeti](https://github.com/shishirdommeti) as our final project for CMU 15-440
-(Distributed Systems), fall 2026. It's written in Go with only the standard library.
 
 ![The dashboard: three nodes, who owns each file, and one file being edited](docs/images/dashboard-editing.jpg)
 
